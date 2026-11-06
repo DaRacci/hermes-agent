@@ -40,6 +40,12 @@ CORE_RUNTIME_KEYS: dict[str, str] = {
     **{f"terminal.{key}": "hermes_cli/terminal_env.py TERMINAL_CONFIG_ENV_MAP" for key in (
         "docker_orphan_reaper", "docker_persist_across_processes", "lifetime_seconds", "sandbox_dir",
         "ssh_host", "ssh_key", "ssh_port", "ssh_user")},
+    # Vision budgets: read per call by tools/vision_tools_output_budget.py (defaults live there, so
+    # the aux vision block's shape stays a plain _aux() entry).
+    "auxiliary.vision.deadline": "tools/vision_tools_output_budget.py resolve_deadline() (whole-call wall clock)",
+    "auxiliary.vision.video_deadline": "tools/vision_tools_output_budget.py resolve_deadline('video')",
+    "auxiliary.vision.max_analysis_chars": "tools/vision_tools_output_budget.py cap_analysis()",
+    "auxiliary.vision.max_reasoning_chars": "tools/vision_tools_output_budget.py resolve_max_reasoning_chars()",
 }
 
 
