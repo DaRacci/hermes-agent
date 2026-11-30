@@ -1,14 +1,14 @@
 ---
 name: spike
 description: "Throwaway experiments to validate an idea before build."
-version: 1.0.0
+version: 1.1.0
 author: Hermes Agent (adapted from gsd-build/get-shit-done)
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
   hermes:
     tags: [spike, prototype, experiment, feasibility, throwaway, exploration, research, planning, mvp, proof-of-concept]
-    related_skills: [sketch, subagent-driven-development]
+    related_skills: [sketch, subagent-driven-development, plan]
 ---
 
 # Spike
@@ -156,6 +156,27 @@ Each spike's `README.md` closes with:
 **VALIDATED** = the core question was answered yes, with evidence.
 **PARTIAL** = it works under constraints X, Y, Z — document them.
 **INVALIDATED** = doesn't work, for this reason. This is a successful spike.
+
+## When the spike is the evidence, not a throwaway
+
+Most spikes answer a question and die. Some produce a number a decision will rest on — a
+coverage figure, a speedup, a compatibility result. Those stop being throwaway the moment
+the verdict depends on them:
+
+- **Promote the code into the repo** (`spike/<name>/`) with its fixtures committed. Scratch
+directories are pruned; a verdict whose test no longer runs is folklore a week later.
+- **Test against an oracle, not your own expectation.** Run the real implementation, save its
+  output as a fixture, and assert the spike's result against it. "It looked right" is not a
+  verdict, and a spike that only agrees with itself proves nothing.
+- **Prove each design rule with an ablation.** Delete the rule, re-run the oracle, record what
+  breaks. A rule whose removal changes nothing is decoration; the ablation is the reason the
+  next reader believes the rule instead of skimming it.
+- **Commit the oracle inputs beside the code**, with the revision they were captured at. A
+  fixture left in `/tmp` is unreproducible by tomorrow, and recapturing it is work nobody
+  budgets for.
+
+A promoted spike keeps its place: it is the smallest executable statement of why the design is
+what it is, and it will be run again when the assumptions move.
 
 ## Comparison spikes
 

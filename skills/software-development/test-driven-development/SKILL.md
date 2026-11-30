@@ -1,14 +1,14 @@
 ---
 name: test-driven-development
 description: "TDD: enforce RED-GREEN-REFACTOR, tests before code."
-version: 1.1.0
+version: 1.2.0
 author: Hermes Agent (adapted from obra/superpowers)
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
   hermes:
     tags: [testing, tdd, development, quality, red-green-refactor]
-    related_skills: [systematic-debugging, subagent-driven-development]
+    related_skills: [systematic-debugging, plan, subagent-driven-development]
 ---
 
 # Test-Driven Development (TDD)
@@ -28,6 +28,12 @@ Write the test first. Watch it fail. Write minimal code to pass.
 - Bug fixes
 - Refactoring
 - Behavior changes
+
+**Special case — porting an existing component:** the Iron Law does not fit. The
+behaviour is already defined by code you can run, so you capture it as an **oracle**
+before you change anything. See "Porting an existing component" below. Deleting
+working legacy code to satisfy "no production code without a failing test" throws
+away the only proof the port is faithful.
 
 **Exceptions (ask the user first):**
 - Throwaway prototypes
@@ -193,6 +199,46 @@ RIGHT:
 ```
 
 A tracer bullet is one end-to-end behavior slice. It proves the path works, teaches you about the interface, and keeps each next test grounded in what you just learned.
+
+## Porting an existing component (characterization, not TDD)
+
+A port is the one case where code legitimately comes first: a working implementation
+already defines the behaviour, and your job is to match it before you improve it.
+The tests here are **characterization tests** — they pin what the old code *does*,
+not what you think it should do.
+
+**Procedure**
+
+1. **Capture the oracle.** Run the legacy implementation over real inputs and store
+the outputs as fixtures: rendered text, generated bodies, argv it would execute.
+Real captured inputs, not hand-written ones — invented inputs test your
+expectations, not the old code.
+2. **Assert `new == old` across representative modes**, not one happy example. Each
+mode is a branch the port could get wrong; the count is your fidelity evidence.
+3. **Only then change behaviour.** Do not delete the frozen assertion when the port
+grows — **parameterise the oracle** instead: give the new code an argument that
+reproduces the legacy output exactly (a `today=None`-style switch) and let the
+shipped path diverge. The wording/order/caps stay under contract; the additive
+part is explicitly outside it.
+4. **Say in the code which form is which.** A reader must be able to tell the
+parity oracle from the production path, or a future maintainer will "fix" the
+oracle's dead-looking parameter away.
+
+**Why not delete and rewrite to satisfy the Iron Law:** you would lose the only
+evidence that the port is faithful, and every later regression becomes
+indistinguishable from a deliberate change.
+
+**Pitfall — the oracle passes for the wrong reason.** If the fixture data never
+exercises the new field or branch, the frozen path and the old output match
+because nothing distinguishes them, not because the port is correct. Check that
+the fixtures contain the values that would expose a difference; when you add a
+field, verify the oracle still passes for the reason you think it does.
+
+**Pitfall — letting the freeze outlive its purpose.** A byte-frozen output blocks
+every improvement behind an unrelated regression test, and it propagates: prompts
+and instructions that mention the frozen text also have to stay stale. Once the
+port is trusted, narrow the contract (to wording, ordering, caps) and release the
+rest — then modernise the instructions that the freeze was keeping old.
 
 ## Why Order Matters
 
