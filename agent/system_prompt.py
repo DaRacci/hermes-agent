@@ -17,7 +17,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from agent.delegation_context import owned_kanban_task
+from agent.delegation_context import is_delegated_child_process_context, owned_kanban_task
 from agent.prompt_cache_scope import conversation_id
 from agent.prompt_builder import (
     DEFAULT_AGENT_IDENTITY, EXECUTION_GUIDANCE_MODELS, GOOGLE_MODEL_OPERATIONAL_GUIDANCE,
@@ -299,11 +299,15 @@ def _tool_guidance_block(agent: Any) -> Optional[str]:
             getattr(agent, "_user_profile_enabled", True),
             skill_manage_available="skill_manage" in names,
         )
-    # Kanban lifecycle: resolved once at __init__ (_kanban_worker_guidance);
-    # fallback paths must also limit task protocol guidance to dispatcher workers.
+    # Kanban protocol: resolved once at __init__ (_kanban_worker_guidance) from session identity;
+    # the fallback path applies the same rule — a card gets the lifecycle half, a non-card session
+    # holding the routing tools gets the fan-out half, and an inherited HERMES_KANBAN_TASK or a
+    # delegate child gets nothing.
     _kanban_guidance = getattr(agent, "_kanban_worker_guidance", None)
-    if _kanban_guidance is None and "kanban_show" in names and owned_kanban_task():
-        _kanban_guidance = _pb.build_kanban_guidance(names)
+    if _kanban_guidance is None:
+        _kanban_guidance = (
+            "" if is_delegated_child_process_context()
+            else _pb.build_kanban_guidance(names, owns_card=bool(owned_kanban_task())))
     tool_guidance = [
         memory_guidance,
         SESSION_SEARCH_GUIDANCE if "session_search" in names else None,
