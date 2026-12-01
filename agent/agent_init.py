@@ -997,13 +997,13 @@ def _load_tools(agent, enabled_toolsets, disabled_toolsets):
     agent.tools = agent_tool_surface(agent, tool_schemas.get_tool_definitions(
         enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets, quiet_mode=agent.quiet_mode) or [])
     agent.valid_tool_names = {tool["function"]["name"] for tool in agent.tools} if agent.tools else set()
-    # Kanban guidance follows identity, not tool access: a card session gets the lifecycle half, a
-    # non-card session holding the routing tools gets the fan-out half, delegate children neither.
-    from agent.delegation_context import is_delegated_child_process_context, owned_kanban_task
+    # Kanban guidance follows identity, not tool access: a card gets the lifecycle half, a non-card
+    # session the fan-out half only where the handlers accept it (not a delegate child or cron run).
+    from agent.delegation_context import kanban_fan_out_forbidden, owned_kanban_task
     from agent.prompt_builder import build_kanban_guidance
-    agent._kanban_worker_guidance = (
-        "" if is_delegated_child_process_context()
-        else build_kanban_guidance(agent.valid_tool_names, owns_card=bool(owned_kanban_task())))
+    agent._kanban_worker_guidance = build_kanban_guidance(
+        agent.valid_tool_names, owns_card=bool(owned_kanban_task()),
+        fan_out_allowed=not kanban_fan_out_forbidden())
     if agent.quiet_mode:
         return
     if agent.tools:
