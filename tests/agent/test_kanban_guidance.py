@@ -1,9 +1,10 @@
-"""The injected kanban protocol must agree with the session's tool schema.
+"""The injected kanban protocol must agree with who the session is and what it can call.
 
-A dispatcher-spawned worker holds the reporting tools only. Telling it to fan out buys a failed
-call on the exact path that once produced a five-card chain, and the model's fallback is
-``hermes kanban create`` in the shell. The orchestration half therefore rides a session whose
-schema actually carries ``kanban_create`` (an orchestrator profile working a decomposition card).
+Two halves, two audiences. A dispatcher-spawned card session holds the reporting tools only and
+the routing handlers refuse a ``HERMES_KANBAN_TASK`` caller, so it gets the lifecycle half and
+never the fan-out playbook — even if a schema-assembly path leaks ``kanban_create`` into its
+tool list. A session that owns no card and really holds ``kanban_create`` (an orchestrator
+profile) gets the fan-out half and none of the headless card rules.
 """
 from __future__ import annotations
 
@@ -17,19 +18,25 @@ WORKER_NAMES = {
 ORCHESTRATOR_NAMES = WORKER_NAMES | {"kanban_list", "kanban_create", "kanban_link", "kanban_unblock"}
 
 
-def test_worker_guidance_never_points_at_a_routing_tool():
-    guidance = build_kanban_guidance(WORKER_NAMES)
+def test_card_guidance_never_points_at_a_routing_tool():
+    guidance = build_kanban_guidance(WORKER_NAMES, owns_card=True)
 
     for tool in ("`kanban_create`", "`kanban_link`", "`kanban_list`", "`kanban_unblock`", "created_cards"):
         assert tool not in guidance
     assert "`hermes kanban create`" in guidance, "the shell fallback must be forbidden by name"
-    assert "summary or metadata" in guidance, "a worker must be told where follow-up work goes"
+    assert "summary or metadata" in guidance, "a card must be told where follow-up work goes"
 
 
-def test_worker_guidance_is_the_default_block():
-    """``KANBAN_GUIDANCE`` is what a worker gets; the split must not change that contract."""
-    assert build_kanban_guidance(WORKER_NAMES) == KANBAN_GUIDANCE
-    assert build_kanban_guidance() == KANBAN_GUIDANCE
+def test_card_guidance_is_the_default_block():
+    """``KANBAN_GUIDANCE`` is what a card session gets, and a leaked routing tool changes nothing."""
+    assert build_kanban_guidance(WORKER_NAMES, owns_card=True) == KANBAN_GUIDANCE
+    assert build_kanban_guidance(ORCHESTRATOR_NAMES, owns_card=True) == KANBAN_GUIDANCE
+
+
+def test_card_guidance_without_reporting_tools_is_silent():
+    """Neither half applies to a card session whose schema lacks the reporting tools."""
+    assert build_kanban_guidance({"kanban_create"}, owns_card=True) == ""
+    assert build_kanban_guidance(owns_card=True) == ""
 
 
 def test_orchestrator_guidance_carries_the_fan_out_playbook():
@@ -40,13 +47,29 @@ def test_orchestrator_guidance_carries_the_fan_out_playbook():
     assert "created_cards" in guidance
     assert "parents=[...]" in guidance
     assert "Do not assign follow-up work to yourself" in guidance
+    assert "Decision ownership" in guidance, "shared decisions are the orchestrator's call"
 
 
-def test_both_halves_keep_the_reporting_and_ownership_rules():
-    for names in (WORKER_NAMES, ORCHESTRATOR_NAMES):
-        guidance = build_kanban_guidance(names)
-        for tool in ("kanban_show", "kanban_complete", "kanban_block", "kanban_request_review",
-                     "kanban_heartbeat", "kanban_comment"):
-            assert tool in guidance
-        assert "## Do NOT" in guidance
-        assert "delegate_task" in guidance
+def test_orchestrator_guidance_requires_a_callable_create():
+    """No routing tool means no fan-out advice: the schema and the prompt agree."""
+    assert build_kanban_guidance(WORKER_NAMES) == ""
+    assert build_kanban_guidance() == ""
+
+
+def test_orchestrator_guidance_omits_the_headless_card_protocol():
+    """An orchestrator session owns no card and is not necessarily headless."""
+    guidance = build_kanban_guidance(ORCHESTRATOR_NAMES)
+
+    assert "You have been assigned ONE task" not in guidance
+    assert "## Do NOT" not in guidance
+    assert "You are running headless" not in guidance
+    assert "kanban_show" not in guidance
+
+
+def test_card_guidance_keeps_the_reporting_and_ownership_rules():
+    guidance = build_kanban_guidance(WORKER_NAMES, owns_card=True)
+    for tool in ("kanban_show", "kanban_complete", "kanban_block", "kanban_request_review",
+                 "kanban_heartbeat", "kanban_comment"):
+        assert tool in guidance
+    assert "## Do NOT" in guidance
+    assert "delegate_task" in guidance
