@@ -56,6 +56,15 @@ def test_orchestrator_guidance_requires_a_callable_create():
     assert build_kanban_guidance() == ""
 
 
+def test_fan_out_guidance_requires_the_handlers_to_accept_it():
+    """A cron run inside a worker or a delegate child holds no licence to fan out, even when
+    ``kanban_create`` sits in its schema — the handlers refuse it. A card session keeps its
+    lifecycle half, which does not depend on the fan-out gate."""
+    assert build_kanban_guidance(ORCHESTRATOR_NAMES, fan_out_allowed=False) == ""
+    assert build_kanban_guidance(
+        ORCHESTRATOR_NAMES, owns_card=True, fan_out_allowed=False) == KANBAN_GUIDANCE
+
+
 def test_orchestrator_guidance_omits_the_headless_card_protocol():
     """An orchestrator session owns no card and is not necessarily headless."""
     guidance = build_kanban_guidance(ORCHESTRATOR_NAMES)
