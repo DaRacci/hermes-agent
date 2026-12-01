@@ -1505,12 +1505,18 @@ def test_attach_url_happy_path_public_host(worker_env, default_url_guard, monkey
 
 
 @pytest.mark.parametrize("case", ["same-dir", "other-dir", "other-dir-same-profile", "omitted"])
-def test_child_filed_by_another_profile_keeps_parent_project_only_in_its_workspace(
+def test_worker_filed_child_is_refused_instead_of_inheriting_the_parent_project(
         monkeypatch, tmp_path, case):
-    """The filing profile's projects.db never held the parent's project (the board is shared,
-    projects are per-profile). A ``dir`` child in the parent's own directory and an omitted
-    workspace keep the project; a child pointed at another directory never acquires it, even
-    when the filing profile could resolve the project itself."""
+    """Fan-out is the orchestrator's call, so there is no worker-filed child to inherit the
+    parent card's project — not even in the parent's own ``dir`` workspace or with the
+    workspace omitted, the two shapes upstream's inheritance would carry.
+
+    This replaces upstream's ``test_child_filed_by_another_profile_keeps_parent_project_only_in_its_workspace``:
+    that invariant only exists for a *dispatcher-spawned* caller, and
+    ``_require_orchestrator_tool("kanban_create")`` refuses one. The DB-level fallback the
+    test drove (``project_source_task_id``) keeps its own coverage in
+    ``tests/hermes_cli/test_kanban_project_link.py``.
+    """
     from pathlib import Path as _Path
 
     from hermes_cli import kanban_db as kb
@@ -1542,20 +1548,13 @@ def test_child_filed_by_another_profile_keeps_parent_project_only_in_its_workspa
                 "omitted": {}}.get(case, {"workspace_kind": "dir", "workspace_path": str(other)})
     payload = json.loads(kt._handle_create(
         {"title": "builder child", "assignee": "default", "parents": [parent_id], **child_ws}))
-    assert payload.get("ok") is True, payload
-    with kbc.connect_closing() as conn:
-        child = kb.get_task(conn, payload["task_id"])
 
-    expected = {
-        "same-dir": (project_id, "dir", str(repo), None),
-        "other-dir": (None, "dir", str(other), None),
-        "other-dir-same-profile": (None, "dir", str(other), None),
-        "omitted": (project_id, "worktree", str(repo / ".worktrees" / child.id), child.branch_name),
-    }[case]
-    assert (child.project_id, child.workspace_kind, child.workspace_path, child.branch_name) == expected
-    if case == "omitted":
-        assert child.branch_name and child.id in child.branch_name
-    else:
+    assert payload.get("ok") is not True, payload
+    assert "orchestrator-only" in payload["error"], payload["error"]
+    with kbc.connect_closing() as conn:
+        assert [t.id for t in kb.list_tasks(conn) if t.title == "builder child"] == []
+        # The parent keeps the project and gains no child branch/worktree.
+        assert kb.get_task(conn, parent_id).project_id == project_id
         assert not (repo / ".worktrees").exists()
 
 
