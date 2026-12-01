@@ -265,12 +265,14 @@ SKILLS_GUIDANCE = "When you work out a non-trivial workflow, record it with skil
 
 # The kanban protocol has two halves, and a session's identity decides which it gets: a card
 # session gets the lifecycle half, a non-card session holding the routing tools gets the
-# orchestration half. A caller that owns a card can never create one — its schema carries no
-# routing tool and the handlers refuse a `HERMES_KANBAN_TASK` caller — so telling it to fan out
-# buys a failed `kanban_create` call, and the model's next move is `hermes kanban create` in the
-# shell: the self-sustaining card chain the worker/orchestrator toolset split exists to stop.
-# Hence `build_kanban_guidance` never includes the orchestration half, not even when a schema
-# leak puts `kanban_create` in a card session's tool list.
+# orchestration half. The fan-out half is off limits wherever the handlers refuse it — a card
+# session (no routing tool in its schema), a delegate child, and a run that merely inherited a
+# worker's `HERMES_KANBAN_TASK` (a cron job fired from a worker) — so telling one of those to fan
+# out buys a failed `kanban_create` call, and the model's next move is `hermes kanban create` in
+# the shell: the self-sustaining card chain the worker/orchestrator toolset split exists to stop.
+# Hence `build_kanban_guidance` gates the orchestration half on `fan_out_allowed` as well as on
+# the tool list, and never includes it for a card session even when a schema leak puts
+# `kanban_create` there.
 _KANBAN_LIFECYCLE_GUIDANCE = (
     "# Kanban task execution protocol\n"
     "You have been assigned ONE task from the shared board at `~/.hermes/kanban.db`. Your task id is in "
@@ -375,20 +377,23 @@ _KANBAN_DO_NOT_GUIDANCE = (
 KANBAN_GUIDANCE = _KANBAN_LIFECYCLE_GUIDANCE + _KANBAN_DO_NOT_GUIDANCE
 
 
-def build_kanban_guidance(valid_tool_names=(), *, owns_card: bool = False) -> str:
+def build_kanban_guidance(valid_tool_names=(), *, owns_card: bool = False,
+                          fan_out_allowed: bool = True) -> str:
     """The kanban protocol for this session.
 
     ``owns_card`` sessions get the lifecycle half and never the fan-out playbook: the routing
-    handlers refuse a ``HERMES_KANBAN_TASK`` caller, so fan-out advice there is unactionable even
-    if a schema-assembly path leaks ``kanban_create`` into the tool list. A session that does not
-    own a card (an orchestrator profile) gets the fan-out half, and only where
-    ``kanban_create`` is really callable — otherwise the schema and the prompt stay in agreement.
+    handlers refuse a worker context, so fan-out advice there is unactionable even if a
+    schema-assembly path leaks ``kanban_create`` into the tool list. A session that does not
+    own a card gets the fan-out half only where ``kanban_create`` is really callable and
+    ``fan_out_allowed`` says the handlers will accept it — a delegate child or a run that only
+    inherited a worker's ``HERMES_KANBAN_TASK`` (a cron job fired from a worker) gets neither
+    half.
     """
     if owns_card:
         # The lifecycle half names the reporting tools; a card session that lacks them gets
         # nothing at all rather than the fan-out playbook it is refused.
         return KANBAN_GUIDANCE if "kanban_show" in valid_tool_names else ""
-    if "kanban_create" not in valid_tool_names:
+    if not fan_out_allowed or "kanban_create" not in valid_tool_names:
         return ""
     return _KANBAN_ORCHESTRATOR_GUIDANCE
 
