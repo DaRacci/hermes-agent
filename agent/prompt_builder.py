@@ -263,11 +263,14 @@ SESSION_SEARCH_GUIDANCE = (
 # (agent/context_compressor_tail.py::with_skill_safety_rule): fresh sessions no longer pay for it.
 SKILLS_GUIDANCE = "When you work out a non-trivial workflow, record it with skill_manage for future reuse."
 
-# The kanban protocol has two halves, and a session's schema decides which it gets. A
-# dispatcher-spawned worker holds the reporting tools only, so telling it to fan out buys a failed
-# `kanban_create` call — and the model's next move is `hermes kanban create` in the shell, which is
-# the self-sustaining card chain the worker/orchestrator toolset split exists to stop.
-# ``build_kanban_guidance`` appends the orchestration half only where ``kanban_create`` is callable.
+# The kanban protocol has two halves, and a session's identity decides which it gets: a card
+# session gets the lifecycle half, a non-card session holding the routing tools gets the
+# orchestration half. A caller that owns a card can never create one — its schema carries no
+# routing tool and the handlers refuse a `HERMES_KANBAN_TASK` caller — so telling it to fan out
+# buys a failed `kanban_create` call, and the model's next move is `hermes kanban create` in the
+# shell: the self-sustaining card chain the worker/orchestrator toolset split exists to stop.
+# Hence `build_kanban_guidance` never includes the orchestration half, not even when a schema
+# leak puts `kanban_create` in a card session's tool list.
 _KANBAN_LIFECYCLE_GUIDANCE = (
     "# Kanban task execution protocol\n"
     "You have been assigned ONE task from the shared board at `~/.hermes/kanban.db`. Your task id is in "
@@ -324,23 +327,29 @@ _KANBAN_LIFECYCLE_GUIDANCE = (
     "\n"
 )
 
-# Orchestration half: only for a session whose schema holds the board-routing tools (an orchestrator
-# profile working a decomposition card). Never appended for a dispatched worker.
+# Orchestration half: for a session that holds the board-routing tools and does not own a card —
+# an orchestrator profile with ``kanban_orchestrator`` enabled. Never part of a card session's
+# prompt: the routing tools refuse a card caller, so fan-out guidance there would only buy a
+# refused call on the exact path the split exists to close.
 _KANBAN_ORCHESTRATOR_GUIDANCE = (
     "## Orchestrator mode\n\n"
     "Your schema holds the board-routing tools (`kanban_create`, `kanban_link`, `kanban_list`, `kanban_unblock`); a "
-    "dispatched worker never does. If your task is itself a decomposition task (e.g. a planner profile given a "
-    "high-level goal), use `kanban_create` to fan out into child tasks — one per specialist, each with an explicit "
-    "`assignee` and `parents=[...]` to express dependencies. Then `kanban_complete` your own task with a summary of "
-    "the decomposition. Do NOT execute the work yourself; your job is routing, not implementation.\n"
+    "dispatched worker never does. Use this section when the work in front of you is board work — turning a goal "
+    "into assigned, linked cards — and ignore it otherwise.\n"
+    "\n"
+    "**Fan out, don't implement.** Use `kanban_create` to file one child task per specialist, each with an explicit "
+    "`assignee` and `parents=[...]` to express dependencies. Do NOT execute the delegated work yourself; your job is "
+    "routing, not implementation. If the decomposition is your own card, `kanban_complete` it with a summary of the "
+    "decomposition; in a chat session, report the decomposition back in your reply.\n"
     "\n"
     "**Decision ownership.** Design decisions belong to you, the orchestrator, not to workers — settle naming schemes, "
     "schemas, file formats, and API shapes before fanning out. Never let two subtree cards decide the same question: "
     "if two tasks would each pick one, decide it yourself and write the decision into BOTH card bodies. Every child "
     "card body must carry the decisions it depends on, because workers cannot see sibling context.\n"
     "\n"
-    "**Created cards.** List ids in `kanban_complete(created_cards=[...])` ONLY when captured from a successful "
-    "`kanban_create` return — never invent or paste ids; the kernel rejects the completion on any phantom id.\n"
+    "**Created cards.** List the ids you filed in `kanban_complete(created_cards=[...])` ONLY when captured from a "
+    "successful `kanban_create` return — never invent or paste ids; the kernel rejects the completion on any phantom "
+    "id.\n"
     "\n"
     "**Orchestrating: discover profiles first.** The dispatcher SILENTLY drops a card with an unknown assignee (it "
     "sits in `ready` forever). Ground every assignee in a real profile (`hermes profile list`, or ask the user), and "
@@ -366,16 +375,22 @@ _KANBAN_DO_NOT_GUIDANCE = (
 KANBAN_GUIDANCE = _KANBAN_LIFECYCLE_GUIDANCE + _KANBAN_DO_NOT_GUIDANCE
 
 
-def build_kanban_guidance(valid_tool_names=()) -> str:
-    """The kanban protocol for a dispatcher-owned card session.
+def build_kanban_guidance(valid_tool_names=(), *, owns_card: bool = False) -> str:
+    """The kanban protocol for this session.
 
-    Sanding the orchestration half into a worker's prompt costs a failed ``kanban_create`` call on the
-    exact path that once produced a five-card chain; board routing is a capability the schema either
-    carries or does not, so the block is appended only when the tool is really callable.
+    ``owns_card`` sessions get the lifecycle half and never the fan-out playbook: the routing
+    handlers refuse a ``HERMES_KANBAN_TASK`` caller, so fan-out advice there is unactionable even
+    if a schema-assembly path leaks ``kanban_create`` into the tool list. A session that does not
+    own a card (an orchestrator profile) gets the fan-out half, and only where
+    ``kanban_create`` is really callable — otherwise the schema and the prompt stay in agreement.
     """
-    if "kanban_create" in valid_tool_names:
-        return _KANBAN_LIFECYCLE_GUIDANCE + _KANBAN_ORCHESTRATOR_GUIDANCE + _KANBAN_DO_NOT_GUIDANCE
-    return KANBAN_GUIDANCE
+    if owns_card:
+        # The lifecycle half names the reporting tools; a card session that lacks them gets
+        # nothing at all rather than the fan-out playbook it is refused.
+        return KANBAN_GUIDANCE if "kanban_show" in valid_tool_names else ""
+    if "kanban_create" not in valid_tool_names:
+        return ""
+    return _KANBAN_ORCHESTRATOR_GUIDANCE
 
 
 TOOL_USE_ENFORCEMENT_GUIDANCE = (
