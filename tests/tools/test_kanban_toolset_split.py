@@ -163,6 +163,32 @@ def test_worker_create_and_link_are_refused_and_file_nothing(worker):
         assert [t.id for t in kb.list_tasks(conn) if t.title == "self-sustaining chain"] == []
 
 
+@pytest.mark.parametrize("tool, args", [
+    ("kanban_create", {"title": "cron-filed card", "assignee": "split-test"}),
+    ("kanban_list", {}),
+    ("kanban_link", {"parent_id": "t_parent", "child_id": "t_child"}),
+    ("kanban_unblock", {"task_id": "t_blocked"}),
+])
+def test_cron_run_inside_a_worker_is_refused_the_fan_out_surface(worker, tool, args):
+    """A cron job fired in-process from a worker inherits HERMES_KANBAN_TASK without owning
+    the card. The prompt withholds the fan-out playbook for that identity, so every handler
+    behind it must refuse the same way — one predicate, one answer."""
+    from agent.delegation_context import non_dispatcher_owned_context
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from tools.registry import registry
+
+    with non_dispatcher_owned_context():
+        payload = json.loads(registry.dispatch(tool, args))
+
+    assert payload.get("ok") is not True, payload
+    assert "orchestrator-only" in payload["error"]
+    assert "dispatcher-spawned worker" in payload["error"]
+    assert "cron job" in payload["error"], "an inherited-env caller is not a dispatched worker"
+    with kbc.connect() as conn:
+        assert [t.id for t in kb.list_tasks(conn) if t.title == "cron-filed card"] == []
+
+
 def test_orchestrator_create_files_a_card(orchestrator):
     from hermes_cli import kanban_db as kb
     from hermes_cli import kanban_db_connect as kbc
