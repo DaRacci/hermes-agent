@@ -398,11 +398,12 @@ KANBAN_ATTACHMENTS_SCHEMA = _schema(
 KANBAN_CREATE_SCHEMA = _schema(
     "kanban_create",
     (
-        "Create a kanban task, optionally a child of the current one (via ``parents``). Used by "
-        "orchestrator workers to fan out — decompose work into child "
-        "tasks with specific assignees, link them into a pipeline, "
-        "then complete your own task. The dispatcher picks up the new "
-        "tasks on its next tick and spawns the assigned profiles."
+        "Create a kanban task, optionally gated behind other cards (via ``parents``). Board routing is "
+        "an orchestrator capability: use it to fan out — decompose work into child tasks with "
+        "specific assignees and ``parents`` dependencies. A dispatched card session cannot call "
+        "this (the handler refuses a ``HERMES_KANBAN_TASK`` caller) and reports follow-up work in "
+        "its completion summary instead. The dispatcher picks up the new tasks on its next tick "
+        "and spawns the assigned profiles."
     ),
     {
         "title": _prop("string", "Short task title (required)."),
