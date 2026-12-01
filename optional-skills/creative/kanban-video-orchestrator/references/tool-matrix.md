@@ -54,10 +54,11 @@ called from the terminal toolset; they don't appear in `always_load`.
 The kanban plugin auto-injects the board lifecycle into a dispatched worker's
 system prompt — claim/handoff, heartbeat, block and completion. The
 `kanban_create` fan-out pattern and the "decompose, don't execute" rule are
-appended only for a session that holds `kanban_create` and does not own a card,
-i.e. a director profile in chat with `kanban_orchestrator` enabled; a dispatched
-card session is refused a create, so its prompt never names one. There is no
-kanban skill to load; the guidance is always present for kanban card sessions.
+appended only for a session that holds `kanban_create`, owns no card, and is
+not a delegate child or a run that only inherited a worker's task env — i.e. a
+director profile in chat with `kanban_orchestrator` enabled; a dispatched card
+session is refused a create, so its prompt never names one. There is no kanban
+skill to load; the guidance is always present for kanban card sessions.
 
 ## External tools (called from terminal toolset)
 
