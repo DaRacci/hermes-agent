@@ -113,7 +113,11 @@
       "tests": [
         "tests/tools/test_kanban_toolset_split.py",
         "tests/tools/test_kanban_toolset_opt_in.py",
-        "tests/agent/test_kanban_guidance.py"
+        "tests/agent/test_kanban_guidance.py",
+        "tests/tools/test_kanban_tools.py",
+        "tests/tools/test_kanban_provenance.py",
+        "tests/tools/test_kanban_persisted_identity.py",
+        "tests/tools/test_kanban_redaction.py"
       ],
       "files_glob": [
         "toolsets.py",
@@ -132,6 +136,7 @@
         "tests/tools/test_kanban_tools.py",
         "tests/tools/test_kanban_provenance.py",
         "tests/tools/test_kanban_persisted_identity.py",
+        "tests/tools/test_kanban_redaction.py",
         "tests/agent/test_kanban_guidance.py",
         "website/docs/reference/tools-reference.md",
         "website/docs/reference/toolsets-reference.md",
@@ -140,6 +145,8 @@
         "website/docs/user-guide/features/kanban-worker-lanes.md",
         "website/docs/user-guide/features/kanban-tutorial.md",
         "website/docs/user-guide/features/codex-app-server-runtime.md",
+        "cron/AGENTS.md",
+        "tools/AGENTS.md",
         "skills/autonomous-ai-agents/hermes-agent/references/background-systems.md",
         "optional-skills/creative/kanban-video-orchestrator/references/tool-matrix.md"
       ],
