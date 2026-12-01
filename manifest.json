@@ -124,6 +124,7 @@
         "toolsets.py",
         "model_tools.py",
         "agent/agent_init.py",
+        "agent/delegation_context.py",
         "agent/prompt_builder.py",
         "agent/system_prompt.py",
         "tools/kanban_tools.py",
