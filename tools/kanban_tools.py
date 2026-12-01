@@ -23,7 +23,6 @@ from agent.redact import redact_sensitive_text
 from hermes_cli.goals import judge_goal
 from tools.registry import no_cache_check_fn, registry, tool_error
 from hermes_cli.config import cfg_get, load_config
-from hermes_cli.kanban_db_project_link import same_dir_workspace
 from tools.kanban_tools_schemas import (
     KANBAN_ATTACH_SCHEMA,
     KANBAN_ATTACH_URL_SCHEMA, KANBAN_ATTACHMENTS_SCHEMA, KANBAN_BLOCK_SCHEMA, KANBAN_COMMENT_SCHEMA,
@@ -1148,14 +1147,15 @@ def _handle_create(args: dict, **kw) -> str:
     assignee = args.get("assignee")
     _check(assignee, "assignee is required — name the profile that should execute this "
                      "task (the dispatcher will only spawn tasks with an assignee)")
-    # Workspace sharing is always explicit: omitted fields mean a fresh scratch workspace
-    # even for a dispatcher-spawned creator (reusing the parent's path would let a child
-    # mutate review evidence or race its checkout). Project identity is the one safe thing
-    # to inherit implicitly (the DB turns it into a fresh per-task worktree).
+    # Workspace sharing is always explicit: omitted fields mean a fresh scratch workspace,
+    # so a child can never mutate review evidence or race the creator's checkout. Project
+    # identity is explicit too — the filer names the project it is filing into. There is no
+    # parent card to inherit either from: a dispatcher-spawned worker is refused above
+    # (``_require_orchestrator_tool``), so every caller here is an orchestrator session,
+    # a CLI/API caller, or the dashboard.
     workspace_kind, workspace_path = args.get("workspace_kind"), args.get("workspace_path")
     # See #67567. ``project=""`` is an explicit "no project" (no ``or`` collapse, #106342).
     project_id = args["project"] if "project" in args else args.get("project_id")
-    project_source_task_id = None
     triage, skills, goal_mode = (
         _parse_bool_arg(args, "triage"), _coerce_str_list(args.get("skills"), "skills", "skill names"),
         _parse_bool_arg(args, "goal_mode"))
@@ -1165,36 +1165,23 @@ def _handle_create(args: dict, **kw) -> str:
     with _board(args.get("board")) as (kb, conn):
         from gateway.session_context import get_session_env
         from agent.subagents.background import _current_origin_session_id
-        self_tid = (os.environ.get("HERMES_KANBAN_TASK")
-                    if _is_dispatcher_owned_worker() else None)
-        self_task = kb.get_task(conn, self_tid) if self_tid else None
         # The worker/API runtime may be transient; the owning task's origin is durable.
         # The ambient id is the request-scoped ContextVar binding, not the process-global
         # os.environ: in a multi-session gateway the env holds the LAST agent built, and an
         # id that never reached its ``sessions`` row is provenance pointing at nothing.
         session_id = (_persisted_session_id(args.get("session_id"))
-                      or (self_task.session_id if self_task else None)
                       or _persisted_session_id(_current_origin_session_id())
                       or _persisted_session_id(get_session_env("HERMES_SESSION_ID", "")))
-        if project_id is None and self_task is not None and self_task.project_id:
-            # A worker's own projects.db is per-profile while the board is shared, so
-            # the parent card is handed over as the source the DB can re-check. The
-            # explicit workspace counts as the parent's only when both are the same
-            # ``dir``; a child pointed anywhere else must not acquire the project.
-            if (workspace_kind is None and workspace_path is None) or same_dir_workspace(
-                    workspace_kind, workspace_path, self_task.workspace_kind, self_task.workspace_path):
-                project_id, project_source_task_id = self_task.project_id, self_task.id
         new_tid = kb.create_task(
             conn, title=_redact(str(title).strip()), body=_redact_opt(args.get("body")),
             assignee=str(assignee),
             parents=tuple(parents), tenant=args.get("tenant") or os.environ.get("HERMES_TENANT"),
             priority=_opt_int(args.get("priority"), 0),
             workspace_kind=workspace_kind, workspace_path=workspace_path, project_id=project_id,
-            # Board-project inheritance must read the board this call opened, not the
-            # session's current board.
+            # The project id is board-scoped: resolve it against the board this call opened,
+            # not the session's current board.
             board=args.get("board"),
-            project_source_task_id=project_source_task_id, triage=triage,
-            creator_task_id=self_tid,
+            triage=triage,
             idempotency_key=args.get("idempotency_key"),
             max_runtime_seconds=_opt_int(args.get("max_runtime_seconds")), skills=skills,
             model_override=model_override, provider_override=provider_override,
