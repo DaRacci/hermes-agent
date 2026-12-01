@@ -1165,8 +1165,9 @@ def _handle_create(args: dict, **kw) -> str:
     with _board(args.get("board")) as (kb, conn):
         from gateway.session_context import get_session_env
         from agent.subagents.background import _current_origin_session_id
-        # The worker/API runtime may be transient; the owning task's origin is durable.
-        # The ambient id is the request-scoped ContextVar binding, not the process-global
+        # There is no owning task to inherit from: a card caller is refused above, and this
+        # handler never passes ``creator_task_id`` (only ``hermes kanban create`` does). The
+        # ambient id is the request-scoped ContextVar binding, not the process-global
         # os.environ: in a multi-session gateway the env holds the LAST agent built, and an
         # id that never reached its ``sessions`` row is provenance pointing at nothing.
         session_id = (_persisted_session_id(args.get("session_id"))
