@@ -17,7 +17,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from agent.delegation_context import is_delegated_child_process_context, owned_kanban_task
+from agent.delegation_context import kanban_fan_out_forbidden, owned_kanban_task
 from agent.prompt_cache_scope import conversation_id
 from agent.prompt_builder import (
     DEFAULT_AGENT_IDENTITY, EXECUTION_GUIDANCE_MODELS, GOOGLE_MODEL_OPERATIONAL_GUIDANCE,
@@ -305,9 +305,10 @@ def _tool_guidance_block(agent: Any) -> Optional[str]:
     # delegate child gets nothing.
     _kanban_guidance = getattr(agent, "_kanban_worker_guidance", None)
     if _kanban_guidance is None:
-        _kanban_guidance = (
-            "" if is_delegated_child_process_context()
-            else _pb.build_kanban_guidance(names, owns_card=bool(owned_kanban_task())))
+        _kanban_guidance = _pb.build_kanban_guidance(
+            names,
+            owns_card=bool(owned_kanban_task()),
+            fan_out_allowed=not kanban_fan_out_forbidden())
     tool_guidance = [
         memory_guidance,
         SESSION_SEARCH_GUIDANCE if "session_search" in names else None,
