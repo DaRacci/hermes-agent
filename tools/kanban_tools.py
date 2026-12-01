@@ -18,7 +18,7 @@ import time
 from contextlib import ExitStack, contextmanager
 from typing import Any, Callable, Optional
 
-from agent.delegation_context import owned_kanban_task
+from agent.delegation_context import kanban_fan_out_forbidden, owned_kanban_task
 from agent.redact import redact_sensitive_text
 from hermes_cli.goals import judge_goal
 from tools.registry import no_cache_check_fn, registry, tool_error
@@ -329,13 +329,16 @@ def _worker_guard(tool_name: str, args: dict) -> str:
 def _require_orchestrator_tool(tool_name: str) -> None:
     """The check_fn already hides orchestrator tools from workers, and the dispatcher
     strips ``kanban_orchestrator`` from a worker's toolset selection; this catches a
-    stale registration or a caller routing a worker here anyway."""
-    if os.environ.get("HERMES_KANBAN_TASK"):
+    stale registration or a caller routing a worker here anyway. The predicate matches the
+    prompt fence exactly, so a session never receives a playbook for a tool refused here."""
+    if kanban_fan_out_forbidden():
         raise _Reject(
-            f"{tool_name} is orchestrator-only; a dispatcher-spawned worker reports "
-            "follow-up work in its completion summary instead of filing it. For its "
-            "assigned task, use kanban_complete, kanban_request_review, "
-            "kanban_request_changes, kanban_block, kanban_heartbeat, or kanban_comment.")
+            f"{tool_name} is orchestrator-only: a dispatcher-spawned worker reports "
+            "follow-up work in its completion summary, and a run that only inherited its "
+            "HERMES_KANBAN_TASK (a cron job fired from that worker) reports it to the "
+            "operator, instead of filing it. For the assigned task, use kanban_complete, "
+            "kanban_request_review, kanban_request_changes, kanban_block, kanban_heartbeat, "
+            "or kanban_comment.")
 
 
 @contextmanager
