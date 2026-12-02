@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, NamedTuple, Optional
 from urllib.parse import urlparse
 import httpx
+from agent.deadline import run_bounded_async
 from hermes_dir_acl import make_user_dir
 
 # ``agent.auxiliary_client`` costs ~50 ms cold; only the handlers need it. Both names stay
@@ -844,6 +845,7 @@ class _VisionReply(NamedTuple):
 def _visible_content(response) -> str:
     """The reply's own content with no reasoning fallback: the same extraction applied to a message
     that has no reasoning fields left to fall back to. Empty when the model only deliberated."""
+    # health: allow PLC0415 -- the aux client is deferred ~50 ms cold by design (see the module header); this helper only runs after _load_auxiliary_client()
     from agent.auxiliary_client import _coerce_llm_message, _message_field
     message = _coerce_llm_message(response)
     if message is None:
@@ -905,7 +907,6 @@ async def _run_analysis(
         # internally and its per-attempt timeout is not a total. Without this deadline a stalled
         # route is killed by the 420s concurrent-batch guard and the worker only sees an opaque
         # "timed out after 420.0s"; with it the call ends on its own budget with a typed error.
-        from agent.deadline import run_bounded_async
         bounded = await run_bounded_async(
             stage(user_prompt, debug_call_data, temp_paths),
             _resolve_analysis_deadline(kind),

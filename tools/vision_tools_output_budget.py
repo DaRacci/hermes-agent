@@ -50,6 +50,7 @@ _MIN_ANALYSIS_CHARS = 1_000
 def _cfg_vision(key: str, default=None):
     """``auxiliary.vision.<key>`` from config.yaml; ``default`` when config is unavailable."""
     try:
+        # health: allow PLC0415 -- hermes_cli.config pulls the CLI stack; this module loads with tools.vision_tools, so the read is deferred and fails open
         from hermes_cli.config import cfg_get, load_config
         return cfg_get(load_config(), "auxiliary", "vision", key, default=default)
     except Exception:
