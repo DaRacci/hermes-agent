@@ -41,11 +41,11 @@
       "legacy_branch": "fix/hermes-python-toolchain-detection",
       "order": 30,
       "tests": [
-        "tests/tools/test_env_probe.py"
+        "tests/agent/test_environment_probe.py"
       ],
       "files_glob": [
-        "tools/env_probe.py",
-        "tests/tools/test_env_probe.py"
+        "agent/environment_probe.py",
+        "tests/agent/test_environment_probe.py"
       ],
       "status": "active"
     },
