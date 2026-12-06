@@ -202,6 +202,31 @@ else
   run git push --force-with-lease="refs/heads/integration:${OLD_INTEG:-}" "$ORIGIN" "$INTEG:refs/heads/integration"
   note "integration: ${OLD_INTEG:-<new>} -> $INTEG ($applied patch(es))"
 fi
+
+# ── pin the integration tip ────────────────────────────────────────────────
+# integration is rebuilt and force-pushed on every run, so a commit that only
+# the branch points at goes unreachable at the next rebuild and GitHub garbage
+# collects the object. A flake input that locked such a rev then fails with
+# 404 on /archive/<rev>.tar.gz, which is how a host's autoUpgrade breaks a day
+# or two after the pin was written. Publish an immutable tag per tip so every
+# rev a consumer can lock stays reachable for as long as the tag exists.
+# Tag names embed the short sha, so an existing tag always names this commit.
+PIN_TAG="pin/integration-${INTEG:0:12}"
+if git ls-remote --exit-code --tags "$ORIGIN" "refs/tags/$PIN_TAG" >/dev/null 2>&1; then
+  note "pin tag $PIN_TAG already published"
+else
+  # tag.gpgsign is enabled globally by the workflow; a signed tag needs a
+  # message, and these pins only need to hold the object, so force a
+  # lightweight tag instead of failing on a missing tag message.
+  run git -c tag.gpgsign=false tag -f "$PIN_TAG" "$INTEG"
+  # A failed tag push must not fail the sync: the integration push already
+  # landed and the CI gate runs on that sha. The next run retries this tag.
+  if run git push "$ORIGIN" "refs/tags/$PIN_TAG"; then
+    note "pin tag $PIN_TAG -> ${INTEG:0:12}"
+  else
+    note "warning: could not publish $PIN_TAG — retrying on the next run"
+  fi
+fi
 echo "- integration: $INTEG ($applied patch(es) applied)" >> "$SUMMARY"
 
 # ── summary ─────────────────────────────────────────────────────────────────
