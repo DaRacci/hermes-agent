@@ -109,6 +109,92 @@ def test_kanban_guidance_fallback_requires_owned_worker_task(monkeypatch, task_i
         assert (_tool_guidance_block(agent) == KANBAN_GUIDANCE) is expected
 
 
+def test_orchestrator_guidance_reaches_a_non_card_session_at_agent_init(monkeypatch):
+    """The fan-out half's audience is the session that can actually create: a profile that
+    enabled ``kanban_orchestrator`` outside any card context."""
+    from agent.agent_init import _load_tools
+    import model_tools
+
+    monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
+    monkeypatch.delenv("HERMES_DELEGATED_CHILD_CONTEXT", raising=False)
+    monkeypatch.setattr("hermes_cli.plugins.discover_plugins", lambda: None)
+    monkeypatch.setattr(
+        model_tools,
+        "get_tool_definitions",
+        lambda **_kwargs: [{"function": {"name": "kanban_show"}},
+                           {"function": {"name": "kanban_create"}}],
+    )
+    agent = SimpleNamespace(quiet_mode=True)
+
+    _load_tools(agent, enabled_toolsets=["kanban_orchestrator"], disabled_toolsets=None)
+
+    assert "## Orchestrator mode" in agent._kanban_worker_guidance
+    assert "You have been assigned ONE task" not in agent._kanban_worker_guidance
+
+
+def test_card_session_never_gets_the_fan_out_playbook(monkeypatch):
+    """A leaked routing tool must not talk a card session into a refused create."""
+    from agent.prompt_builder import KANBAN_GUIDANCE
+    from agent.system_prompt import _tool_guidance_block
+
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "t_worker")
+    agent = _make_agent(valid_tool_names={"kanban_show", "kanban_create", "kanban_list"})
+    delattr(agent, "_kanban_worker_guidance")
+
+    assert _tool_guidance_block(agent) == KANBAN_GUIDANCE
+
+
+def test_orchestrator_guidance_skips_a_delegate_child(monkeypatch):
+    """A delegate child holds the tool but the handler refuses board mutations."""
+    from agent.delegation_context import delegated_child_context
+    from agent.system_prompt import _tool_guidance_block
+
+    monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
+    agent = _make_agent(valid_tool_names={"kanban_create", "kanban_list"})
+    delattr(agent, "_kanban_worker_guidance")
+
+    with delegated_child_context():
+        assert _tool_guidance_block(agent) is None
+
+
+def test_orchestrator_guidance_skips_a_cron_run_inside_a_worker_at_agent_init(monkeypatch):
+    """A cron job fired in-process from a worker inherits ``HERMES_KANBAN_TASK`` without
+    owning the card, and the handlers refuse its create. Identity, not tool access, decides:
+    the fan-out playbook must not reach it."""
+    from agent.agent_init import _load_tools
+    from agent.delegation_context import non_dispatcher_owned_context
+    import model_tools
+
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "t_worker")
+    monkeypatch.delenv("HERMES_DELEGATED_CHILD_CONTEXT", raising=False)
+    monkeypatch.setattr("hermes_cli.plugins.discover_plugins", lambda: None)
+    monkeypatch.setattr(
+        model_tools,
+        "get_tool_definitions",
+        lambda **_kwargs: [{"function": {"name": "kanban_show"}},
+                           {"function": {"name": "kanban_create"}}],
+    )
+    agent = SimpleNamespace(quiet_mode=True)
+
+    with non_dispatcher_owned_context():
+        _load_tools(agent, enabled_toolsets=["kanban_orchestrator"], disabled_toolsets=None)
+
+    assert agent._kanban_worker_guidance == ""
+
+
+def test_orchestrator_guidance_skips_a_cron_run_inside_a_worker_in_the_fallback(monkeypatch):
+    """The prompt fallback agrees with ``_load_tools`` for the same inherited-env identity."""
+    from agent.delegation_context import non_dispatcher_owned_context
+    from agent.system_prompt import _tool_guidance_block
+
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "t_worker")
+    agent = _make_agent(valid_tool_names={"kanban_show", "kanban_create", "kanban_list"})
+    delattr(agent, "_kanban_worker_guidance")
+
+    with non_dispatcher_owned_context():
+        assert _tool_guidance_block(agent) is None
+
+
 @pytest.mark.parametrize("stores", [(True, True), (False, True), (True, False), (False, False)])
 @pytest.mark.parametrize("names", [
     set(), {"memory"}, {"memory", "skill_view", "skills_list"},
