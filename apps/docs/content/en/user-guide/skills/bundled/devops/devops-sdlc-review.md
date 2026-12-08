@@ -16,7 +16,7 @@ Review Kanban handoffs and route verified outcomes.
 |---|---|
 | Source | Bundled (installed by default) |
 | Path | `skills/devops/sdlc-review` |
-| Version | `1.2.2` |
+| Version | `1.2.3` |
 | Author | Jakub Wolniewicz (@frizikk) + Hermes Agent |
 | License | MIT |
 | Platforms | linux, macos, windows |
@@ -200,6 +200,7 @@ See `references/handoff-verification.md` for the exact command recipes, the land
 - **Re-run a Rust gate in a fresh `CARGO_TARGET_DIR` before filing it.** A shared target dir whose source files were rewritten with older mtimes will replay diagnostics from a previous revision, so a clean tree reports clippy/test failures that do not exist. If a diagnostic contradicts the file on disk (a field the message names but `search_files` cannot find, a panic line that does not match the source), treat the artifact as stale and rebuild clean before writing a finding.
 - **Never review your own landed change.** If a card routes you code to write or fix, refuse the implementation and name the correct authoring profile. When a change has already landed and the only verdict on it is yours, declare the conflict on the card and hand the landed SHA to another profile; do not record approval yourself. The reviewer toolset has no `kanban_create` and the CLI is fenced for worker descendants, so the handoff vehicle is `kanban_request_review(reviewer="<profile>", summary=..., metadata=...)` on the same card: it moves the card to `review` and reassigns it, which is what dispatches the independent reviewer. Record the commit range, unverified claims, and a process note as a comment first; the reviewer's own run then ends `review_requested`, not `completed`.
 - **Live deployed working tree: one worker, pinned review.** When the repo is a live cron working tree, a card that commits from it must be the only open card naming it: starting HEAD in a comment, `HEAD == origin/main` (ff-only) immediately before staging, and any second open card on the tree is a blocker. A review pins the SHA out of it (`git archive <sha> | tar -x` into the reviewer's workspace) and runs every check there — a shared working copy can move under the reviewer, and two cards committing from it can silently revert each other.
+- **A phrase-list fix is not a class fix.** When a prior round found a misclassification and the follow-up adds exactly those strings to a deny-list, probe the *class* end-to-end, not the named examples: negations and conditionals are unbounded, so "the six phrases from last round now pass" is not evidence the gate holds. Demand a fail-closed default (closed positive token set, unknown text -> no verdict) rather than the next blacklist entry.
 - **Rubber-stamping:** A passing handoff summary is not independent evidence.
 - **Reviewer implementation:** Editing the deliverable hides ownership and weakens the re-review boundary.
 - **Vague findings:** “Needs work” does not give the implementer a reproducible correction target.
