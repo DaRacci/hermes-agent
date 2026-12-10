@@ -43,6 +43,18 @@ def worker_env(monkeypatch, tmp_path):
     return tid
 
 
+@pytest.fixture
+def orchestrator_env(worker_env, monkeypatch):
+    """The same board, viewed from a session that may file cards.
+
+    ``kanban_create`` is orchestrator-only, so a create-path test needs a session the
+    routing gate accepts. The task ``worker_env`` created stays on the board.
+    """
+    for var in ("HERMES_KANBAN_TASK", "HERMES_KANBAN_RUN_ID", "HERMES_KANBAN_CLAIM_LOCK"):
+        monkeypatch.delenv(var, raising=False)
+    return worker_env
+
+
 # ---------------------------------------------------------------------------
 # Positive tests — secrets are masked
 # ---------------------------------------------------------------------------
@@ -152,7 +164,7 @@ def test_kanban_complete_result_field_scrubbed(worker_env):
     assert secret not in stored
 
 
-def test_kanban_create_body_scrubbed_api_key(worker_env):
+def test_kanban_create_body_scrubbed_api_key(orchestrator_env):
     """sk- key in a kanban_create body must be masked before the DB write.
 
     _handle_create was the only one of the five kanban write paths that
@@ -184,7 +196,7 @@ def test_kanban_create_body_scrubbed_api_key(worker_env):
     assert "sk-" in (task.title or "")
 
 
-def test_kanban_create_secret_free_body_passthrough(worker_env):
+def test_kanban_create_secret_free_body_passthrough(orchestrator_env):
     """A secret-free body must pass through byte-for-byte."""
     from tools import kanban_tools as kt
     from hermes_cli import kanban_db as kb
