@@ -1,9 +1,12 @@
 """Kanban tools — structured tool-call surface for worker + orchestrator agents.
 
 Registered only under the dispatcher (``HERMES_KANBAN_TASK`` set) or when the profile
-enables the ``kanban`` toolset. Tools rather than ``hermes kanban`` shell-outs: they run
-in the agent's process (reach ``kanban.db`` from a container/SSH terminal backend, no
-shlex quoting of JSON metadata, structured-JSON failures). Humans use CLI/dashboard.
+enables one of the kanban toolsets. The toolset split is the capability boundary: worker
+tools register under ``kanban``; ``kanban_list`` / ``kanban_create`` / ``kanban_link`` /
+``kanban_unblock`` register under ``kanban_orchestrator`` and refuse a worker context.
+Tools rather than ``hermes kanban`` shell-outs: they run in the agent's process (reach
+``kanban.db`` from a container/SSH terminal backend, no shlex quoting of JSON metadata,
+structured-JSON failures). Humans use CLI/dashboard.
 """
 from __future__ import annotations
 
@@ -15,18 +18,18 @@ import time
 from contextlib import ExitStack, contextmanager
 from typing import Any, Callable, Optional
 
-from agent.delegation_context import owned_kanban_task
+from agent.delegation_context import kanban_fan_out_forbidden, owned_kanban_task
 from agent.redact import redact_sensitive_text
 from hermes_cli.goals import judge_goal
 from tools.registry import no_cache_check_fn, registry, tool_error
 from hermes_cli.config import cfg_get, load_config
-from hermes_cli.kanban_db_project_link import same_dir_workspace
 from tools.kanban_tools_schemas import (
     KANBAN_ATTACH_SCHEMA,
     KANBAN_ATTACH_URL_SCHEMA, KANBAN_ATTACHMENTS_SCHEMA, KANBAN_BLOCK_SCHEMA, KANBAN_COMMENT_SCHEMA,
     KANBAN_COMPLETE_SCHEMA, KANBAN_CREATE_SCHEMA, KANBAN_HEARTBEAT_SCHEMA, KANBAN_LINK_SCHEMA,
     KANBAN_LIST_DEFAULT_LIMIT, KANBAN_LIST_MAX_LIMIT, KANBAN_LIST_SCHEMA, KANBAN_REQUEST_CHANGES_SCHEMA,
     KANBAN_REQUEST_REVIEW_SCHEMA, KANBAN_SCHEDULE_SCHEMA, KANBAN_SHOW_SCHEMA, KANBAN_UNBLOCK_SCHEMA)
+from tools.toolsets import KANBAN_TOOLSET_NAMES
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +45,7 @@ def _profile_has_kanban_toolset() -> bool:
     try:
         config = load_config()
         # Preserve the legacy profile-wide opt-in for callers using bundles.
-        if "kanban" in (config.get("toolsets") or []):
+        if KANBAN_TOOLSET_NAMES & set(config.get("toolsets") or []):
             return True
         if requested is not None:
             # Never borrow another platform's opt-in during schema assembly.
@@ -53,7 +56,7 @@ def _profile_has_kanban_toolset() -> bool:
 
         platforms = config.get("platform_toolsets") or {}
         return any(
-            "kanban" in _get_platform_tools(config, platform, include_default_mcp_servers=False)
+            KANBAN_TOOLSET_NAMES & set(_get_platform_tools(config, platform, include_default_mcp_servers=False))
             for platform, names in platforms.items() if isinstance(names, list)
         )
     except Exception:
@@ -97,7 +100,13 @@ def _check_kanban_mode() -> bool:
 
 @no_cache_check_fn
 def _check_kanban_orchestrator_mode() -> bool:
-    """Board-routing tools (kanban_list, kanban_unblock): hidden from task workers."""
+    """Board-routing tools (list/create/link/unblock): hidden from task workers.
+
+    These register under the ``kanban_orchestrator`` toolset; the dispatcher also
+    strips that toolset from a worker session's selection. This check is the
+    in-process half of the boundary, shared with schemas built by a spawn path
+    that still hands the orchestrator toolset to a worker.
+    """
     return _visible(to_env_worker=False)
 
 
@@ -210,8 +219,9 @@ def _require_task_id(args: dict) -> str:
     """Resolve the target task or reject with a message the caller can act on.
 
     The env default only exists for a dispatcher-spawned worker; every other
-    caller must name a task, so a rejection points at ``kanban_list`` instead of
-    an env var a chat caller cannot set (#91431).
+    caller must name a task. The rejection names the CLI (`hermes kanban list`)
+    rather than `kanban_list`: that tool is part of the orchestrator toolset and
+    may not be in this caller's schema at all (#91431).
     """
     tid = _default_task_id(args.get("task_id"))
     if tid:
@@ -225,7 +235,8 @@ def _require_task_id(args: dict) -> str:
             "task_id.")
     raise _Reject(
         "task_id is required: this session has no dispatcher-assigned task to "
-        "default to. Pass an explicit task_id; discover task ids with kanban_list.")
+        "default to. Pass an explicit task_id; list ids with `hermes kanban list` "
+        "or from an orchestrator session's kanban_list.")
 
 
 def _own_task_env(task_id: str, var: str) -> Optional[str]:
@@ -276,7 +287,8 @@ def _enforce_worker_task_ownership(tid: str) -> None:
     if env_tid and tid != env_tid:
         raise _Reject(
             f"worker is scoped to task {env_tid}; refusing to mutate {tid}. Use kanban_comment "
-            f"to hand off information to other tasks, or kanban_create to spawn follow-up work.")
+            f"to hand off information, and report any follow-up work in this card's "
+            f"completion summary — only an orchestrator session can file one.")
 
 
 def _worker_guard(tool_name: str, args: dict) -> str:
@@ -315,13 +327,18 @@ def _worker_guard(tool_name: str, args: dict) -> str:
 
 
 def _require_orchestrator_tool(tool_name: str) -> None:
-    """The check_fn already hides orchestrator tools from workers; this catches
-    a stale registration or test harness routing a worker here anyway."""
-    if os.environ.get("HERMES_KANBAN_TASK"):
+    """The check_fn already hides orchestrator tools from workers, and the dispatcher
+    strips ``kanban_orchestrator`` from a worker's toolset selection; this catches a
+    stale registration or a caller routing a worker here anyway. The predicate matches the
+    prompt fence exactly, so a session never receives a playbook for a tool refused here."""
+    if kanban_fan_out_forbidden():
         raise _Reject(
-            f"{tool_name} is orchestrator-only; dispatcher-spawned workers must use "
-            "kanban_complete, kanban_request_review, kanban_request_changes, kanban_block, "
-            "kanban_heartbeat, or kanban_comment for their assigned task.")
+            f"{tool_name} is orchestrator-only: a dispatcher-spawned worker reports "
+            "follow-up work in its completion summary, and a run that only inherited its "
+            "HERMES_KANBAN_TASK (a cron job fired from that worker) reports it to the "
+            "operator, instead of filing it. For the assigned task, use kanban_complete, "
+            "kanban_request_review, kanban_request_changes, kanban_block, kanban_heartbeat, "
+            "or kanban_comment.")
 
 
 @contextmanager
@@ -700,8 +717,9 @@ def _handle_show(args: dict, **kw) -> str:
             "current_task": None,
             "hint": (
                 "No dispatcher-assigned task in this session, so there is no "
-                "task to show by default. Call kanban_list to see task ids on "
-                "the board, then kanban_show(task_id=<id>) for full state."),
+                "task to show by default. List ids with `hermes kanban list` (or "
+                "kanban_list in an orchestrator session), then "
+                "kanban_show(task_id=<id>) for full state."),
         })
     with _board(args.get("board")) as (kb, conn):
         task = _existing_task(kb, conn, tid)
@@ -1125,20 +1143,22 @@ def _persisted_session_id(session_id: Optional[str]) -> Optional[str]:
 
 @_kanban_handler("kanban_create")
 def _handle_create(args: dict, **kw) -> str:
-    """Create a (child) task; orchestrator workers use this to fan out."""
+    """Create a (child) task; an orchestrator session uses this to fan out."""
     _reject_delegated_child_mutation("kanban_create")
+    _require_orchestrator_tool("kanban_create")
     title = _require_text(args, "title")
     assignee = args.get("assignee")
     _check(assignee, "assignee is required — name the profile that should execute this "
                      "task (the dispatcher will only spawn tasks with an assignee)")
-    # Workspace sharing is always explicit: omitted fields mean a fresh scratch workspace
-    # even for a dispatcher-spawned creator (reusing the parent's path would let a child
-    # mutate review evidence or race its checkout). Project identity is the one safe thing
-    # to inherit implicitly (the DB turns it into a fresh per-task worktree).
+    # Workspace sharing is always explicit: omitted fields mean a fresh scratch workspace,
+    # so a child can never mutate review evidence or race the creator's checkout. Project
+    # identity is explicit too — the filer names the project it is filing into. There is no
+    # parent card to inherit either from: a dispatcher-spawned worker is refused above
+    # (``_require_orchestrator_tool``), so every caller here is an orchestrator session,
+    # a CLI/API caller, or the dashboard.
     workspace_kind, workspace_path = args.get("workspace_kind"), args.get("workspace_path")
     # See #67567. ``project=""`` is an explicit "no project" (no ``or`` collapse, #106342).
     project_id = args["project"] if "project" in args else args.get("project_id")
-    project_source_task_id = None
     triage, skills, goal_mode = (
         _parse_bool_arg(args, "triage"), _coerce_str_list(args.get("skills"), "skills", "skill names"),
         _parse_bool_arg(args, "goal_mode"))
@@ -1148,36 +1168,24 @@ def _handle_create(args: dict, **kw) -> str:
     with _board(args.get("board")) as (kb, conn):
         from gateway.session_context import get_session_env
         from agent.subagents.background import _current_origin_session_id
-        self_tid = (os.environ.get("HERMES_KANBAN_TASK")
-                    if _is_dispatcher_owned_worker() else None)
-        self_task = kb.get_task(conn, self_tid) if self_tid else None
-        # The worker/API runtime may be transient; the owning task's origin is durable.
-        # The ambient id is the request-scoped ContextVar binding, not the process-global
+        # There is no owning task to inherit from: a card caller is refused above, and this
+        # handler never passes ``creator_task_id`` (only ``hermes kanban create`` does). The
+        # ambient id is the request-scoped ContextVar binding, not the process-global
         # os.environ: in a multi-session gateway the env holds the LAST agent built, and an
         # id that never reached its ``sessions`` row is provenance pointing at nothing.
         session_id = (_persisted_session_id(args.get("session_id"))
-                      or (self_task.session_id if self_task else None)
                       or _persisted_session_id(_current_origin_session_id())
                       or _persisted_session_id(get_session_env("HERMES_SESSION_ID", "")))
-        if project_id is None and self_task is not None and self_task.project_id:
-            # A worker's own projects.db is per-profile while the board is shared, so
-            # the parent card is handed over as the source the DB can re-check. The
-            # explicit workspace counts as the parent's only when both are the same
-            # ``dir``; a child pointed anywhere else must not acquire the project.
-            if (workspace_kind is None and workspace_path is None) or same_dir_workspace(
-                    workspace_kind, workspace_path, self_task.workspace_kind, self_task.workspace_path):
-                project_id, project_source_task_id = self_task.project_id, self_task.id
         new_tid = kb.create_task(
             conn, title=_redact(str(title).strip()), body=_redact_opt(args.get("body")),
             assignee=str(assignee),
             parents=tuple(parents), tenant=args.get("tenant") or os.environ.get("HERMES_TENANT"),
             priority=_opt_int(args.get("priority"), 0),
             workspace_kind=workspace_kind, workspace_path=workspace_path, project_id=project_id,
-            # Board-project inheritance must read the board this call opened, not the
-            # session's current board.
+            # The project id is board-scoped: resolve it against the board this call opened,
+            # not the session's current board.
             board=args.get("board"),
-            project_source_task_id=project_source_task_id, triage=triage,
-            creator_task_id=self_tid,
+            triage=triage,
             idempotency_key=args.get("idempotency_key"),
             max_runtime_seconds=_opt_int(args.get("max_runtime_seconds")), skills=skills,
             model_override=model_override, provider_override=provider_override,
@@ -1312,9 +1320,10 @@ def _handle_unblock(args: dict, **kw) -> str:
 @_kanban_handler("kanban_link")
 def _handle_link(args: dict, **kw) -> str:
     """Add a parent→child dependency edge after the fact (cycles/self-links/running
-    children → ValueError). A worker linking its OWN running card proves ownership
-    with its run id so the dependency-block handoff still works."""
+    children → ValueError). Orchestrator-only: a worker parks its own card with
+    ``kanban_block(kind="dependency")`` instead of linking it."""
     _reject_delegated_child_mutation("kanban_link")
+    _require_orchestrator_tool("kanban_link")
     parent_id = args.get("parent_id")
     child_id = args.get("child_id")
     _check(parent_id and child_id, "both parent_id and child_id are required")
@@ -1328,8 +1337,10 @@ def _handle_link(args: dict, **kw) -> str:
 
 # --- Registration (order preserved: it is the order tools appear in the schema) ---
 
-# kanban_list / kanban_unblock route the board and are hidden from task workers.
-_ORCHESTRATOR_TOOLS = frozenset({"kanban_list", "kanban_unblock"})
+# Board routing + fan-out: register under `kanban_orchestrator` and stay out of every
+# worker schema. `_check_kanban_orchestrator_mode` hides them from a HERMES_KANBAN_TASK
+# caller, and model_tools strips the toolset from a worker's selection entirely.
+_ORCHESTRATOR_TOOLS = frozenset({"kanban_list", "kanban_create", "kanban_link", "kanban_unblock"})
 _TOOLS = (
     ("kanban_show", KANBAN_SHOW_SCHEMA, _handle_show, "📋"),
     ("kanban_list", KANBAN_LIST_SCHEMA, _handle_list, "📋"),
@@ -1349,7 +1360,8 @@ _TOOLS = (
 
 for _name, _sch, _handler, _emoji in _TOOLS:
     _gate = _check_kanban_orchestrator_mode if _name in _ORCHESTRATOR_TOOLS else _check_kanban_mode
-    registry.register(name=_name, toolset="kanban", schema=_sch, handler=_handler, emoji=_emoji,
+    _toolset = "kanban_orchestrator" if _name in _ORCHESTRATOR_TOOLS else "kanban"
+    registry.register(name=_name, toolset=_toolset, schema=_sch, handler=_handler, emoji=_emoji,
                       check_fn=_gate, compat_args=_UNDECLARED_ARGS.get(_name, ()),
                       # _kanban_handler rejects unknown keys before anything else and each handler
                       # words its own missing-field errors, so required arguments stay with it.
