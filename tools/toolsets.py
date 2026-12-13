@@ -8,6 +8,15 @@ to, before availability checks.
 
 **Platform resolver.** ``_get_platform_tools``: the toolsets a platform gets from config.yaml (a saved
 list, the platform's composite, plugin toolsets, MCP servers, ``agent.disabled_toolsets``).
+
+**Kanban.** Kanban comes in two toolsets, not one. ``kanban`` is the worker surface — report and
+transition the single card the dispatcher handed you. ``kanban_orchestrator`` adds board routing and
+fan-out (``kanban_list`` / ``kanban_create`` / ``kanban_link`` / ``kanban_unblock``) and is the only
+toolset that names them. The routing tools stay in ``_HERMES_CORE_TOOLS`` so tool_search never defers
+them behind its bridge and the codex-runtime MCP surface can expose them; a session still only sees
+them when its profile opted into the kanban workflow, and a dispatcher-spawned worker never does: its
+schema selection drops the orchestrator toolset (``_select_tool_names``) and the four tools refuse a
+``HERMES_KANBAN_TASK`` caller (``tools/kanban_tools.py``).
 """
 
 from contextvars import ContextVar
@@ -23,6 +32,27 @@ from hermes_cli.toolset_validation import parse_platform_toolsets_value
 from tools.registry import registry as tool_registry
 
 logger = logging.getLogger(__name__)
+
+
+# The kanban worker surface: report on / transition the card you were assigned.
+# Every dispatcher-spawned worker gets these; no board routing, no fan-out.
+_KANBAN_WORKER_TOOLS = [
+    "kanban_show", "kanban_complete", "kanban_block", "kanban_schedule",
+    "kanban_request_review", "kanban_request_changes", "kanban_heartbeat",
+    "kanban_comment", "kanban_attach", "kanban_attach_url", "kanban_attachments",
+]
+# An orchestrator's job, never a dispatched worker's: where the cards are, and how
+# to make more of them. `kanban_orchestrator` is the only toolset naming these.
+_KANBAN_ORCHESTRATOR_TOOLS = ["kanban_list", "kanban_create", "kanban_link", "kanban_unblock"]
+
+# Every toolset that opts a profile into the kanban workflow (worker or orchestrator).
+KANBAN_TOOLSET_NAMES = frozenset({"kanban", "kanban_orchestrator"})
+
+# Disabling the worker toolset means "turn the kanban workflow off". `kanban` is a
+# subset of `kanban_orchestrator`, and the routing tools reach the model through the core
+# bundle rather than through `kanban`, so subtracting `kanban` alone would leave card
+# creation enabled on a profile that just switched kanban off.
+TOOLSET_DISABLE_EXPANSIONS = {"kanban": ("kanban_orchestrator",)}
 
 
 # Shared tool list for CLI and all messaging platform toolsets (edit once, all
@@ -45,13 +75,13 @@ _HERMES_CORE_TOOLS = [
     "clarify",
     "execute_code", "delegate_task",
     "cronjob_manage",
-    "kanban_show", "kanban_list",
-    "kanban_complete", "kanban_block", "kanban_request_review",
-    "kanban_request_changes",
-    "kanban_heartbeat",
-    "kanban_comment", "kanban_create", "kanban_link",
-    "kanban_unblock",
-    "kanban_attach", "kanban_attach_url", "kanban_attachments",
+    *_KANBAN_WORKER_TOOLS,
+    # Board routing stays in the shared bundle even though only the
+    # `kanban_orchestrator` toolset names it: tool_search never defers a core tool,
+    # and the codex-runtime MCP surface only exposes tools present here. A worker
+    # still never sees them — its schema selection drops the orchestrator toolset
+    # and the tools' check_fn refuses a HERMES_KANBAN_TASK caller.
+    *_KANBAN_ORCHESTRATOR_TOOLS,
     "computer_use",
     # Service-gated connector account status and authorization links.
     "manage_connections",
@@ -172,14 +202,23 @@ TOOLSETS = {
     "code_execution": _ts("Run Python scripts that call tools programmatically (reduces LLM round trips)", ["execute_code"]),
     "delegation": _ts("Spawn subagents with isolated context for complex subtasks", ["delegate_task"]),
     "kanban": _ts(
-        "Kanban multi-agent coordination — only active when the agent is spawned by "
-        "the kanban dispatcher (HERMES_KANBAN_TASK env set). The dispatcher runs "
-        "inside the gateway by default; see `kanban.dispatch_in_gateway` in "
-        "config.yaml. Lets workers mark tasks done with structured handoffs, enter "
-        "first-class review (request_review — not a block), return review changes, "
-        "block for human input, heartbeat during long ops, comment on threads, attach "
-        "files, and (for orchestrators) list, unblock, and fan out tasks.",
-        [t for t in _HERMES_CORE_TOOLS if t.startswith("kanban_")],
+        "Kanban worker surface — only active when the agent is spawned by the kanban "
+        "dispatcher (HERMES_KANBAN_TASK env set) or when a profile opts in to work a "
+        "single card. Report and transition the task you were handed: mark it done "
+        "with a structured handoff, enter first-class review (request_review — not a "
+        "block), return review changes, block for human input, heartbeat during long "
+        "ops, comment on the thread, attach files. Board routing and fan-out are NOT "
+        "here — a worker reports follow-up work in its completion summary; an "
+        "orchestrator session enables `kanban_orchestrator`.",
+        _KANBAN_WORKER_TOOLS,
+    ),
+    "kanban_orchestrator": _ts(
+        "Kanban orchestrator surface — the worker toolset plus board routing and "
+        "fan-out: list the board, create child tasks, link dependencies, unblock "
+        "cards. Enable it on a profile that files and routes cards. A "
+        "dispatcher-spawned worker never sees these tools, even when its profile "
+        "enables this toolset; the dispatcher strips it from worker sessions.",
+        _KANBAN_WORKER_TOOLS + _KANBAN_ORCHESTRATOR_TOOLS,
     ),
     "discord": _ts("Discord read and participate tools (fetch messages, search members, create threads)", ["discord"]),
     "discord_admin": _ts("Discord server management (list channels/roles, pin messages, assign roles)", ["discord_admin"]),
@@ -615,6 +654,9 @@ _LEGACY_TOOLSET_MAP = {
 
 def _apply_toolset_selection(tools: set, names: list[str], quiet_mode: bool, *, disable: bool) -> None:
     """Add (or subtract) every toolset in *names* to/from *tools*, printing the selection unless quiet."""
+    if disable:
+        # A disable entry may stand for a family (see TOOLSET_DISABLE_EXPANSIONS).
+        names = [expanded for name in names for expanded in TOOLSET_DISABLE_EXPANSIONS.get(name, (name,))]
     verb, icon = ("Disabled", "🚫") if disable else ("Enabled", "✅")
     for name in names:
         if validate_toolset(name):
@@ -650,11 +692,17 @@ def _select_tool_names(enabled_toolsets: Optional[list[str]], disabled_toolsets:
     tools: set = set()
     if enabled_toolsets is not None:
         enabled = list(enabled_toolsets)
-        # Dispatcher-spawned kanban workers always get the lifecycle handoff
-        # tools, even when the assignee profile restricts its chat toolsets.
+        # A dispatcher-spawned kanban worker gets the worker surface and nothing else.
+        # Board routing / fan-out (`kanban_orchestrator`) is stripped even when the
+        # assignee profile enables it: the tools made follow-up cards self-sustaining,
+        # and fan-out is the orchestrator's decision, not the spawned run's.
         if (os.environ.get("HERMES_KANBAN_TASK") and not _is_delegated_child_context()
-                and _is_dispatcher_owned_worker() and "kanban" not in enabled):
-            enabled.append("kanban")
+                and _is_dispatcher_owned_worker()):
+            enabled = [name for name in enabled if name != "kanban_orchestrator"]
+            # Keep the lifecycle handoff tools even when the profile restricts its
+            # chat toolsets.
+            if "kanban" not in enabled:
+                enabled.append("kanban")
         _apply_toolset_selection(tools, enabled, quiet_mode, disable=False)
     else:
         for ts_name in get_all_toolsets():
@@ -712,6 +760,7 @@ CONFIGURABLE_TOOLSETS = [
     ("skills",          "📚 Skills",                    "list, view, manage"),
     ("todo",            "📋 Task Planning",             "todo_list"),
     ("kanban",          "📌 Kanban",                    "opt-in task board tools for this platform"),
+    ("kanban_orchestrator", "📌 Kanban (orchestrator)",  "board routing: list, create, link, unblock cards"),
     ("memory",          "💾 Memory",                    "persistent memory across sessions"),
     ("context_engine",  "🧩 Context Engine",            "runtime tools from the active context engine"),
     ("session_search",  "🔎 Session Search",            "search past conversations"),
@@ -725,10 +774,12 @@ CONFIGURABLE_TOOLSETS = [
 ]
 
 
-# OFF by default for new installs (still in _HERMES_CORE_TOOLS; the checklist won't pre-select them). x_search
+# OFF by default for new installs (the kanban worker tools are still in _HERMES_CORE_TOOLS;
+# the checklist won't pre-select them). x_search
 # auto-enables when xAI creds exist; its check_fn still gates the schema. ``spotify`` and ``a2a`` are plugin
-# toolsets (catalog / bundled plugin) that stay opt-in once installed.
-_DEFAULT_OFF_TOOLSETS = {"spotify", "discord", "discord_admin", "video", "video_gen", "x_search", "a2a", "kanban"}
+# toolsets (catalog / bundled plugin) that stay opt-in once installed. ``kanban_orchestrator``
+# is opt-in twice over: board routing and fan-out are never derived from a composite.
+_DEFAULT_OFF_TOOLSETS = {"spotify", "discord", "discord_admin", "video", "video_gen", "x_search", "a2a", "kanban", "kanban_orchestrator"}
 
 # Configurable for resolution (saved lists, platform bundles) but never offered to users as a toggle:
 # ``context_engine`` carries the tools of the engine chosen in ``context.engine`` and is on whenever a
@@ -1042,8 +1093,9 @@ def _get_platform_tools(config: dict, platform: str, *, include_default_mcp_serv
 
     # Legacy profile opt-in is a fallback only. A saved platform list (even
     # empty) is authoritative, so a later disable cannot silently re-enable it.
-    if not explicitly_configured and "kanban" in (config.get("toolsets") or []):
-        enabled_toolsets.add("kanban")
+    legacy_kanban = KANBAN_TOOLSET_NAMES & set(config.get("toolsets") or [])
+    if not explicitly_configured and legacy_kanban:
+        enabled_toolsets |= legacy_kanban
 
     # agent.disabled_toolsets is a global suppression list (#86661) and runs LAST so it overrides everything
     # above. It may arrive as a JSON-array string ("['memory']") from `hermes config set` or a JSON-mode editor.
