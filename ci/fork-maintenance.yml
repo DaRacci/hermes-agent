@@ -184,10 +184,15 @@ jobs:
         if: steps.scope.outputs.run == '1'
         run: |
           set -euo pipefail
+          # bin/sync.sh stamps the newest stable upstream tag into the delta;
+          # every package variant must report exactly that number.
+          want=$(sed -n 's/^  version = "\(.*\)";$/\1/p' nix/release-version.nix)
+          [ -n "$want" ] || { echo "::error::nix/release-version.nix carries no version"; exit 1; }
+          echo "integration should report $want"
           for a in default minimal messaging; do
             v=$(nix eval --raw ".#packages.x86_64-linux.$a.version")
             echo "$a = $v"
-            [ "$v" != "0.0.0" ] || { echo "::error::$a still ships 0.0.0"; exit 1; }
+            [ "$v" = "$want" ] || { echo "::error::$a ships $v, the release version is $want"; exit 1; }
           done
 
       - name: Every package instantiates

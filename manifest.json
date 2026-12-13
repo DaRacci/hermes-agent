@@ -50,21 +50,6 @@
       "status": "active"
     },
     {
-      "slug": "nix-version-from-release-date",
-      "branch": "patch/nix-version-from-release-date",
-      "upstream_pr": null,
-      "legacy_branch": null,
-      "order": 40,
-      "tests": [],
-      "nix_paths": [
-        "nix/hermes-agent.nix"
-      ],
-      "files_glob": [
-        "nix/hermes-agent.nix"
-      ],
-      "status": "active"
-    },
-    {
       "slug": "nix-package-builder",
       "branch": "patch/nix-package-builder",
       "upstream_pr": null,
