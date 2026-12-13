@@ -881,6 +881,17 @@ async def _call_vision_llm(call_kwargs: dict, empty_log: str, response=None) -> 
     return reply
 
 
+async def _call_vision_llm_text(call_kwargs: dict, empty_log: str) -> str:
+    """``_call_vision_llm`` for callers that only want the text.
+
+    The sampled-frame video fallback describes frames and joins the answers, so it takes
+    ``Callable[..., Awaitable[str]]``; the reasoning-only flag this module now carries has no
+    meaning there and is dropped.
+    """
+    reply = await _call_vision_llm(call_kwargs, empty_log)
+    return reply.text
+
+
 async def _run_analysis(
     kind: str, source: str, user_prompt: str, model: Optional[str],
     stage: Callable[[str, dict, list], Awaitable[tuple]]) -> str:
@@ -1236,7 +1247,7 @@ async def video_analyze_tool(
             if not is_codex_video_unsupported_error(exc):
                 raise
             return await analyze_video_via_sampled_media(
-                temp_video_path, prompt, model, _call_vision_llm, _aux_call_kwargs,
+                temp_video_path, prompt, model, _call_vision_llm_text, _aux_call_kwargs,
             )
         return reply, None
     return await _run_analysis("video", video_url, user_prompt, model, stage)
