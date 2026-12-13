@@ -16,7 +16,7 @@ Review Kanban handoffs and route verified outcomes.
 |---|---|
 | Source | Bundled (installed by default) |
 | Path | `skills/devops/sdlc-review` |
-| Version | `1.2.3` |
+| Version | `1.2.4` |
 | Author | Jakub Wolniewicz (@frizikk) + Hermes Agent |
 | License | MIT |
 | Platforms | linux, macos, windows |
@@ -178,6 +178,13 @@ A handoff summary is a claim, and a `completed` status is not an acceptance. Ver
 - **PR-bound work:** fetch the PR ref from the **base** repository, not the fork (`git fetch <base-remote> refs/pull/<n>/head:pr-<n>`) — a fork does not expose it at that path. Then `git diff --shortstat pr-<n>~1 pr-<n>`, and `git rev-list --count pr-<n>..<base>/master`: zero means it is based on the current head.
 - **Absence checks must read the branch, not the working tree:** `git show pr-<n>:<path> | grep -c <symbol>`. A failed `git show` emits nothing, which greps as "clean" — a silent false pass.
 - **A claimed commit may live in a repo you do not have configured.** Do not read "not in my clone" as "the work is missing". `git ls-remote <url> | grep refs/heads/<branch>` proves a branch and its sha without cloning; then `git init` a scratch dir and `git fetch --depth 1 <url> <branch>` to inspect that tree with `git show FETCH_HEAD:<path>`. Use it to verify a handoff's shas against the fork it actually names, rather than the remote the checkout happens to have.
+- **A retirement ruling needs the same evidence as a shipping one.** When a handoff archives, supersedes or
+declares an artifact orphaned because "the path it names does not exist", treat that absence as a claim,
+not a finding: search the board for completed cards that built or amended the artifact, and look for a
+relocated copy — an `attic/` snapshot, or the repo a subsystem was later split into. A project that
+**moved** is not a project that never existed. A wrong retirement is worse than a wrong approval: it
+leaves the build pointed at a superseded contract and reads as tidy housekeeping while doing it, so
+state where you looked for the artifact and what you found there.
 - **Local-branch work:** resolve the worktree from the worker's own metadata; it is not necessarily under `projects/<repo>`, and two clones of one origin can coexist. `git branch -vv` showing "ahead N" with no upstream is the proof it is unpushed.
 - **Run the deliverable yourself.** For a Python package a throwaway venv (`uv venv`, `uv pip install -e . pytest`) is enough; then probe the failure mode the scheduler will actually hit (missing config → clean error, non-zero exit, nothing written).
 - **A claimed method is not a performed method.** When a handoff says it worked "per group", "in
