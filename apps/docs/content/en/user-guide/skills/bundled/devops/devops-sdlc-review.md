@@ -16,7 +16,7 @@ Review Kanban handoffs and route verified outcomes.
 |---|---|
 | Source | Bundled (installed by default) |
 | Path | `skills/devops/sdlc-review` |
-| Version | `1.1.0` |
+| Version | `1.2.3` |
 | Author | Jakub Wolniewicz (@frizikk) + Hermes Agent |
 | License | MIT |
 | Platforms | linux, macos, windows |
@@ -170,8 +170,37 @@ Explain the blocked decision and the smallest information needed to continue.
 
 Do not edit the implementation while acting as reviewer. Request changes and let the implementer produce the next candidate; then independently verify that candidate in the next review run.
 
+## Handoff verification
+
+A handoff summary is a claim, and a `completed` status is not an acceptance. Verify from the artifacts:
+
+- **Read the card's comments and events, not the notification.** A worker can complete while reporting a blocked edit or an item under `not_run`; `kanban_show` carries that, the one-line completion notice does not. Treat every `not_run` entry as unverified.
+- **PR-bound work:** fetch the PR ref from the **base** repository, not the fork (`git fetch <base-remote> refs/pull/<n>/head:pr-<n>`) — a fork does not expose it at that path. Then `git diff --shortstat pr-<n>~1 pr-<n>`, and `git rev-list --count pr-<n>..<base>/master`: zero means it is based on the current head.
+- **Absence checks must read the branch, not the working tree:** `git show pr-<n>:<path> | grep -c <symbol>`. A failed `git show` emits nothing, which greps as "clean" — a silent false pass.
+- **A claimed commit may live in a repo you do not have configured.** Do not read "not in my clone" as "the work is missing". `git ls-remote <url> | grep refs/heads/<branch>` proves a branch and its sha without cloning; then `git init` a scratch dir and `git fetch --depth 1 <url> <branch>` to inspect that tree with `git show FETCH_HEAD:<path>`. Use it to verify a handoff's shas against the fork it actually names, rather than the remote the checkout happens to have.
+- **Local-branch work:** resolve the worktree from the worker's own metadata; it is not necessarily under `projects/<repo>`, and two clones of one origin can coexist. `git branch -vv` showing "ahead N" with no upstream is the proof it is unpushed.
+- **Run the deliverable yourself.** For a Python package a throwaway venv (`uv venv`, `uv pip install -e . pytest`) is enough; then probe the failure mode the scheduler will actually hit (missing config → clean error, non-zero exit, nothing written).
+- **A claimed method is not a performed method.** When a handoff says it worked "per group", "in
+  parallel" or "with subagents", check that the mechanism left a trace: child task ids, separate
+  workspace paths, per-group counts. One commit and one summary usually means a single context did
+  the whole job, which can be acceptable but invalidates any per-group acceptance criterion in the
+  card, and must be reported as a deviation rather than passed over.
+- **A `dir` workspace can be rewritten mid-review.** When the tree changes under you (a `jj` rebase, a sibling worker), stop reading the working copy: resolve the SHAs, `git worktree add --detach <scratch>/<tag> <sha>`, and run every check there. Prove which paths are unaffected with `git diff --stat <old> <new> -- <paths>` (empty output means the reviewed trees are byte-identical), and treat the card's SHAs as claims to re-resolve, never as ground truth. Do not rebase or edit the shared workspace to match.
+- **A blocked edit is a follow-up card, not a review failure.** File it for the owning lane, pinned to the same branch and worktree, with "no push" and a one-line acceptance — it must land before the branch merges.
+- **State the boundary.** Name what you could not execute and why (no builder, no evaluator, no credentials) instead of implying the whole change was exercised.
+- **Test the boundary before accepting it.** A handoff's "no `nix`/`docker`/`psql` here, so this path is unverified" is a claim about *its* shell, not yours. Run `which <tool>` and `<tool> --version` before repeating the limit; an available evaluator turns a trait-seam-only review into real end-to-end evidence and often finds what the seam hid.
+- **Check whether the defect class is systemic or peripheral before choosing blocker.** Same-class defects differ by reachability: a gate that any ordinary config shape bypasses is a blocker, a deny-list missing four exotic names is should-fix. Say which test you applied in the verdict so the implementer can predict your severity.
+- **Landing after an upstream merge:** probe the rebase in a throwaway worktree before touching the real one, never rebase a worktree whose card is still `running`, and re-run the suite on the tree you will actually run — rebased *or* fast-forwarded. A rebase rewrites every SHA, so the handoff's commit ids become dead references; publish the new ones. A fast-forward keeps the SHAs but still moves the branch, so prove the target carries the fix with `git branch --contains <sha>` rather than assuming the merge landed.
+
+See `references/handoff-verification.md` for the exact command recipes, the landing sequence, and the forge-intake routing note.
+
 ## Pitfalls
 
+- **Resolve the handoff's SHAs before reading anything.** A stack that was rebased or amended after the card was written leaves dead commit ids in the body and unreviewed fixes in the working copy. Confirm the tip (`jj log -r @`, `git rev-parse HEAD`) and diff the cited commit against the tree you are actually reviewing; report the mapping, and attribute any delta that is not the author's work.
+- **Re-run a Rust gate in a fresh `CARGO_TARGET_DIR` before filing it.** A shared target dir whose source files were rewritten with older mtimes will replay diagnostics from a previous revision, so a clean tree reports clippy/test failures that do not exist. If a diagnostic contradicts the file on disk (a field the message names but `search_files` cannot find, a panic line that does not match the source), treat the artifact as stale and rebuild clean before writing a finding.
+- **Never review your own landed change.** If a card routes you code to write or fix, refuse the implementation and name the correct authoring profile. When a change has already landed and the only verdict on it is yours, declare the conflict on the card and hand the landed SHA to another profile; do not record approval yourself. The reviewer toolset has no `kanban_create` and the CLI is fenced for worker descendants, so the handoff vehicle is `kanban_request_review(reviewer="<profile>", summary=..., metadata=...)` on the same card: it moves the card to `review` and reassigns it, which is what dispatches the independent reviewer. Record the commit range, unverified claims, and a process note as a comment first; the reviewer's own run then ends `review_requested`, not `completed`.
+- **Live deployed working tree: one worker, pinned review.** When the repo is a live cron working tree, a card that commits from it must be the only open card naming it: starting HEAD in a comment, `HEAD == origin/main` (ff-only) immediately before staging, and any second open card on the tree is a blocker. A review pins the SHA out of it (`git archive <sha> | tar -x` into the reviewer's workspace) and runs every check there — a shared working copy can move under the reviewer, and two cards committing from it can silently revert each other.
+- **A phrase-list fix is not a class fix.** When a prior round found a misclassification and the follow-up adds exactly those strings to a deny-list, probe the *class* end-to-end, not the named examples: negations and conditionals are unbounded, so "the six phrases from last round now pass" is not evidence the gate holds. Demand a fail-closed default (closed positive token set, unknown text -> no verdict) rather than the next blacklist entry.
 - **Rubber-stamping:** A passing handoff summary is not independent evidence.
 - **Reviewer implementation:** Editing the deliverable hides ownership and weakens the re-review boundary.
 - **Vague findings:** “Needs work” does not give the implementer a reproducible correction target.
