@@ -11,6 +11,10 @@
 # caller's `builtins.path` of an already-patched checkout — so nothing below
 # reads or imports from a derivation. A `patches` argument would force a
 # build to learn the version, which is the wall nix-config already hit.
+#
+# The version is read from `nix/release-version.nix` in that source tree, not
+# from a derivation: upstream keeps no version in the tree, so this fork's sync
+# stamps the newest stable upstream tag there.
 { inputs }:
 {
   pkgs,
@@ -21,8 +25,13 @@
   defaultDependencyGroups ? [ ],
   extraDependencyGroups ? [ ],
   extraPythonPackages ? [ ],
-  # Commits since the tagged revision, for the "+N.g<sha>" display version.
-  distance ? 0,
+  # Release identity. Null means "take nix/release-version.nix from `src`",
+  # which is what sync.sh writes; an explicit value wins. A source tree with no
+  # such file is an untouched upstream checkout and keeps upstream's 0.0.0.
+  version ? null,
+  # Commits since the release tag, for the "+N.g<sha>" display version. Null
+  # means "take the file's value, but only when the build knows its revision".
+  distance ? null,
 }:
 let
   # Provenance for install-stamp.json. `inputs.self` exposes these as
@@ -40,6 +49,27 @@ let
   branch = if rawRef != null then builtins.replaceStrings [ "refs/heads/" ] [ "" ] rawRef else null;
   dirty = dirtyRevision != null;
   lastModified = source.lastModified or null;
+
+  # Release identity written by bin/sync.sh from the newest stable upstream
+  # tag. Importing a source file carries no derivation, so the "no IFD" rule
+  # above still holds. A source tree without the file is an untouched upstream
+  # checkout: it keeps upstream's placeholder instead of inventing a number.
+  release =
+    let
+      file = "${toString src}/nix/release-version.nix";
+    in
+    if builtins.pathExists file then import file else { };
+  resolvedVersion = if version != null then version else release.version or "0.0.0";
+  # hermes-agent.nix throws on a non-zero distance without an exact revision,
+  # and a plain-path source has none, so the file's distance only counts when
+  # the build actually knows the commit it is describing.
+  resolvedDistance =
+    if distance != null then
+      distance
+    else if rev != null then
+      release.distance or 0
+    else
+      0;
 
   # pm/lock.json translated into one derivation per tool. callPackage adds
   # .override/.overrideDerivation to the returned SET, so keep only the real
@@ -59,14 +89,15 @@ pkgs.callPackage "${src}/nix/hermes-agent.nix" {
     defaultDependencyGroups
     extraDependencyGroups
     extraPythonPackages
-    distance
     rev
     branch
     dirty
     lastModified
     ;
 
-  # `version` is deliberately not passed: nix/hermes-agent.nix derives it
-  # from `__release_date__` (patch/nix-version-from-release-date), and a
-  # second copy of that logic here would be a second version constant.
+  # Release identity, resolved above from nix/release-version.nix unless the
+  # caller passed one. `version` is what install-stamp.json reports as
+  # baseVersion, so it is the number plugin minimum-version gates compare.
+  version = resolvedVersion;
+  distance = resolvedDistance;
 }
