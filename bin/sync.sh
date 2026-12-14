@@ -15,8 +15,13 @@
 # the tree, so the newest stable upstream tag is resolved here and stamped into
 # main for nix/mkHermesAgent.nix to pass to the package.
 #
+# The delta, the release identity and the commit-replay filter live in bin/lib.sh
+# so publish-delta.sh and upstream.sh act on exactly the same bytes.
+#
 # Usage: DRY_RUN=1 sync.sh
 set -euo pipefail
+
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 DRY_RUN=${DRY_RUN:-0}
 UPSTREAM=${UPSTREAM:-upstream}
@@ -26,21 +31,8 @@ WT_ROOT=${WT_ROOT:-/tmp/wt}
 DELTA_WORKFLOW="$MAINT_DIR/ci/fork-maintenance.yml"
 SUMMARY=${GITHUB_STEP_SUMMARY:-/dev/null}
 
-log()  { printf '\n\033[1m== %s\033[0m\n' "$*"; }
-note() { printf '   %s\n' "$*"; }
-die()  { printf '\n!! %s\n' "$*" >&2; exit 1; }
-# run: execute unless dry-run
-run() {
-  if [ "$DRY_RUN" = "1" ]; then printf '   [dry-run] %s\n' "$*"; else "$@"; fi
-}
-
-git config user.name  "RacciDev-Bot"
-git config user.email "agent@racci.dev"
-
-# The runner's checkout only knows origin; add upstream idempotently.
-if ! git remote get-url "$UPSTREAM" >/dev/null 2>&1; then
-  git remote add "$UPSTREAM" "https://github.com/NousResearch/hermes-agent.git"
-fi
+maint_identity
+ensure_remote "$UPSTREAM" "https://github.com/NousResearch/hermes-agent.git"
 
 mkdir -p "$WT_ROOT"
 declare -A RESULT=()   # slug -> clean|conflict|skipped|missing|obsolete
@@ -48,51 +40,22 @@ declare -A CFILES=()   # slug -> comma-separated conflicted files
 declare -a CONFLICT_FILES=()
 
 log "fetch"
-# v* tags come along because the release identity is resolved from them;
-# --no-tags alone would leave the clone with nothing to read.
-git fetch --filter=blob:none --no-tags "$UPSTREAM" \
-  '+refs/heads/main:refs/remotes/upstream/main' \
-  '+refs/tags/v*:refs/tags/v*'
-git fetch --filter=blob:none --no-tags "$ORIGIN" '+refs/heads/*:refs/remotes/origin/*'
+fetch_upstream "$UPSTREAM" --tags
+fetch_origin "$ORIGIN" all
 
-UP=$(git rev-parse upstream/main)
-MAIN=$(git rev-parse origin/main)
-LAST=$(git log -1 --format='%(trailers:key=Upstream,valueonly)' "$MAIN" | tr -d '\n')
+read_main_state "$UPSTREAM" "$ORIGIN"
 note "upstream   $UP"
 note "main       $MAIN"
 note "built on   ${LAST:-<none: not a rebuild commit>}"
 
 # ── divergence guard ────────────────────────────────────────────────────────
-if [ -n "$LAST" ]; then
-  PREV=$(git rev-parse "$MAIN^")
-  if [ "$PREV" != "$LAST" ]; then
-    die "main diverged: built-on trailer says $LAST but parent is $PREV"
-  fi
-fi
+assert_main_is_rebuild "$MAIN" "${LAST:-}"
 
 # ── release identity ────────────────────────────────────────────────────────
-# Upstream writes no version into the tree (pyproject.toml stays 0.0.0 and
-# __release_date__ is a stale calendar date), so the release tag is the only
-# number that exists. Resolve the newest stable tag once and render it as a
-# Nix file, which the delta then carries on main.
+# Upstream writes no version into the tree, so the release tag is the only
+# number that exists; the delta carries it on main.
 VERSION_FILE="$WT_ROOT/release-version.nix"
-version_out=$(bash "$(dirname "${BASH_SOURCE[0]}")/release-version.sh" "$UPSTREAM" "$UP") \
-  || die "cannot resolve a stable release version from $UPSTREAM tags"
-REL_TAG=$(printf '%s\n' "$version_out" | sed -n 's/^TAG=//p')
-REL_VERSION=$(printf '%s\n' "$version_out" | sed -n 's/^VERSION=//p')
-REL_DISTANCE=$(printf '%s\n' "$version_out" | sed -n 's/^DISTANCE=//p')
-note "version    $REL_VERSION (tag $REL_TAG, +$REL_DISTANCE commits)"
-cat > "$VERSION_FILE" <<EOF
-# Generated from the newest stable upstream tag — do not edit.
-#
-# Upstream keeps no version in the tree, so the release tag is the only place
-# the number exists; nix/mkHermesAgent.nix passes this to the package, which
-# writes it into install-stamp.json.
-{
-  version = "$REL_VERSION";
-  distance = $REL_DISTANCE;
-}
-EOF
+render_release_version "$VERSION_FILE" "$UPSTREAM" "$UP"
 
 # ── delta freshness ────────────────────────────────────────────────────────
 # Rebuilding is also what publishes the delta: main carries the current
@@ -104,17 +67,14 @@ EOF
 #
 # Publishing a changed delta means the force-push modifies a workflow file,
 # which GitHub refuses for the default GITHUB_TOKEN (it has no `workflows`
-# permission). That case now fails the run at the push instead of silently
-# reusing a stale main; a token allowed to update workflow files publishes it.
+# permission). That case fails the run at the push instead of silently reusing
+# a stale main; bin/publish-delta.sh publishes it with a token that has the
+# scope.
 DELTA_STALE=0
-if ! git show "$MAIN:.github/workflows/fork-maintenance.yml" 2>/dev/null | cmp -s - "$DELTA_WORKFLOW"; then
-  DELTA_STALE=1
-  note "delta      stale (main does not carry $DELTA_WORKFLOW)"
-elif ! git show "$MAIN:nix/release-version.nix" 2>/dev/null | cmp -s - "$VERSION_FILE"; then
-  DELTA_STALE=1
-  note "delta      stale (main does not carry the current release version)"
-else
+if delta_is_fresh "$MAIN" "$DELTA_WORKFLOW" "$VERSION_FILE"; then
   note "delta      matches main"
+else
+  DELTA_STALE=1
 fi
 
 # ── rebuild main (or reuse the current one) ─────────────────────────────────
@@ -129,18 +89,7 @@ else
   else
     log "rebuild main on $UP"
   fi
-  git checkout -q --detach "$UP"
-  git rm -r -q .github/workflows 2>/dev/null || true
-  mkdir -p .github/workflows nix
-  cp "$DELTA_WORKFLOW" .github/workflows/fork-maintenance.yml
-  cp "$VERSION_FILE" nix/release-version.nix
-  git add -A
-  run git commit -q -m "chore(ci): rebuild maintenance delta on upstream $UP
-
-Delta applied to a fresh upstream tree rather than rebased onto it, so
-upstream edits to workflow files can never conflict with this commit.
-
-Upstream: $UP"
+  rebuild_delta "$UP" "$DELTA_WORKFLOW" "$VERSION_FILE"
   NEWMAIN=$(git rev-parse HEAD)
   git branch -f main "$NEWMAIN"
   run git push --force-with-lease="refs/heads/main:$MAIN" "$ORIGIN" main:main
@@ -151,7 +100,7 @@ fi
 log "rebase patches"
 CLEAN_BRANCHES=()
 
-while IFS=$'\t' read -r order slug branch; do
+while IFS=$'\t' read -r _order slug branch; do
   ref="refs/remotes/origin/$branch"
   if ! git rev-parse --verify -q "$ref" >/dev/null; then
     note "$slug: branch $branch missing on fork — skipped"
@@ -168,36 +117,21 @@ while IFS=$'\t' read -r order slug branch; do
   # looks like creating 56 workflow files.
   git worktree add -q --detach "$wt" "$NEWMAIN"
 
-  # Replay only this branch's OWN commits onto the upstream tip. A commit that
-  # carries the `Upstream:` trailer is a maintenance-delta rebuild; replaying
-  # one onto a main that already contains the delta conflicts with itself, so
-  # those are filtered out here — and never land on a patch branch again.
-  own=()
-  while read -r c; do
-    [ -z "$c" ] && continue
-    # Skip maintenance-delta commits. Two tests because the very first delta
-    # commit predates the trailer: it deleted upstream's workflows, and
-    # replaying it is what makes GitHub reject the push ("GitHub App ...
-    # without workflows permission").
-    if [ -n "$(git log -1 --format='%(trailers:key=Upstream,valueonly)' "$c" | tr -d '\n')" ]; then
-      continue
-    fi
-    if git diff-tree --no-commit-id --name-only -r "$c" | grep -q '^\.github/workflows/'; then
-      continue
-    fi
-    own+=("$c")
-  done < <(git rev-list --reverse --no-merges "$OLD" --not "$UP")
+  # Replay only this branch's OWN commits (lib.sh drops delta commits and any
+  # commit touching .github/workflows); replaying one onto a main that already
+  # contains the delta conflicts with itself.
+  own_patch_commits "$OLD" "$UP"
 
-  if [ "${#own[@]}" -eq 0 ]; then
+  if [ "${#OWN[@]}" -eq 0 ]; then
     note "$slug: no patch commits ahead of upstream — obsolete"
     RESULT[$slug]="obsolete"
     git worktree remove --force "$wt" 2>/dev/null || true
     continue
   fi
 
-  if ( cd "$wt" && git checkout -q -B "replay-$slug" && git cherry-pick "${own[@]}" >/dev/null 2>&1 ); then
+  if ( cd "$wt" && git checkout -q -B "replay-$slug" && git cherry-pick "${OWN[@]}" >/dev/null 2>&1 ); then
     NEW=$( cd "$wt" && git rev-parse HEAD )
-    note "$slug: clean ($OLD -> $NEW, ${#own[@]} commit(s))"
+    note "$slug: clean ($OLD -> $NEW, ${#OWN[@]} commit(s))"
     run git push --force-with-lease="refs/heads/$branch:$OLD" "$ORIGIN" "$NEW:refs/heads/$branch"
     git update-ref "$ref" "$NEW"
     RESULT[$slug]="clean"

@@ -18,6 +18,8 @@
 #   DRY_RUN=1 bin/upstream.sh --submit <slug>   # print the plan, touch nothing
 set -euo pipefail
 
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
 UPSTREAM=${UPSTREAM:-upstream}
 ORIGIN=${ORIGIN:-origin}
 UPSTREAM_REPO=${UPSTREAM_REPO:-NousResearch/hermes-agent}
@@ -28,13 +30,6 @@ SLUG=""
 PUSH_TO=""
 OPEN_PR=0
 FORCE=0
-
-log()  { printf '\n\033[1m== %s\033[0m\n' "$*"; }
-note() { printf '   %s\n' "$*"; }
-die()  { printf '\n!! %s\n' "$*" >&2; exit 1; }
-run() {
-  if [ "$DRY_RUN" = "1" ]; then printf '   [dry-run] %s\n' "$*"; else "$@"; fi
-}
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -71,36 +66,25 @@ note "submit branch submit/$SLUG"
 note "globs         $(echo "$GLOBS" | tr '\n' ' ')"
 
 # ── fetch ───────────────────────────────────────────────────────────────────
-git fetch --filter=blob:none --no-tags "$UPSTREAM" '+refs/heads/main:refs/remotes/upstream/main'
+ensure_remote "$UPSTREAM" "https://github.com/NousResearch/hermes-agent.git"
+fetch_upstream "$UPSTREAM"
 git fetch --filter=blob:none --no-tags "$ORIGIN" "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH"
-UP=$(git rev-parse upstream/main)
+UP=$(git rev-parse "$UPSTREAM/main")
 note "upstream/main $UP"
 
 # ── replay only this patch's own commits onto the bare upstream tree ────────
-# A commit carrying the `Upstream:` trailer is a maintenance-delta rebuild, and
-# any commit touching .github/workflows is delta content: both are dropped, or
-# the submit branch would carry the fork's CI surgery into the PR.
-own=()
-while read -r c; do
-  [ -z "$c" ] && continue
-  if [ -n "$(git log -1 --format='%(trailers:key=Upstream,valueonly)' "$c" | tr -d '\n')" ]; then
-    note "skip delta  $(git log -1 --format='%h %s' "$c")"
-    continue
-  fi
-  if git diff-tree --no-commit-id --name-only -r "$c" | grep -q '^\.github/workflows/'; then
-    note "skip wf     $(git log -1 --format='%h %s' "$c")"
-    continue
-  fi
-  own+=("$c")
-done < <(git rev-list --reverse --no-merges "origin/$BRANCH" --not "$UP")
+# lib.sh drops delta commits (the `Upstream:` trailer) and anything touching
+# .github/workflows; without that the submit branch would carry the fork's CI
+# surgery into the PR. Verbose, because seeing what was skipped is the point.
+own_patch_commits "origin/$BRANCH" "$UP" 1
 
-[ "${#own[@]}" -gt 0 ] || die "$SLUG has no commits ahead of upstream/main — nothing to submit"
+[ "${#OWN[@]}" -gt 0 ] || die "$SLUG has no commits ahead of upstream/main — nothing to submit"
 
-note "replaying ${#own[@]} commit(s)"
-for c in "${own[@]}"; do note "  $(git log -1 --format='%h %s' "$c")"; done
+note "replaying ${#OWN[@]} commit(s)"
+for c in "${OWN[@]}"; do note "  $(git log -1 --format='%h %s' "$c")"; done
 
 run git switch -q -C "submit/$SLUG" "$UP"
-run git cherry-pick -x "${own[@]}"
+run git cherry-pick -x "${OWN[@]}"
 
 if [ "$DRY_RUN" = "1" ]; then
   log "dry-run: stopping before the diff guard, the result and the push"
@@ -108,7 +92,7 @@ if [ "$DRY_RUN" = "1" ]; then
 fi
 
 # ── the guard: the diff must be exactly what the manifest claims ────────────
-changed=$(git diff --name-only "upstream/main...HEAD")
+changed=$(git diff --name-only "$UP...HEAD")
 [ -n "$changed" ] || die "empty diff against upstream/main"
 bad=$(CHANGED="$changed" GLOBS="$GLOBS" python3 - <<'PYGLOB'
 import os, re
@@ -133,8 +117,8 @@ fi
 note "diff scope ok: $(echo "$changed" | tr '\n' ' ')"
 
 log "result"
-git log --oneline "upstream/main..HEAD"
-git diff --stat "upstream/main...HEAD"
+git log --oneline "$UP..HEAD"
+git diff --stat "$UP...HEAD"
 
 if [ -n "$PUSH_TO" ]; then
   TGT_REMOTE=${PUSH_TO%%:*}
@@ -158,7 +142,7 @@ fi
 
 if [ "$OPEN_PR" = "1" ]; then
   FILES=$(echo "$changed" | sed 's/^/- `/; s/$/`/')
-  COMMITS=$(git log --format='- `%h` %s' "upstream/main..HEAD")
+  COMMITS=$(git log --format='- `%h` %s' "$UP..HEAD")
   BODY=$(cat <<EOF
 ## What
 

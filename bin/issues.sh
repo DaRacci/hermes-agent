@@ -135,7 +135,7 @@ done < "$RESULTS"
 # ── dashboard ───────────────────────────────────────────────────────────────
 dash_rows=""
 if [ -f "$MANIFEST" ]; then
-  while IFS=$'\t' read -r slug branch order; do
+  while IFS=$'\t' read -r slug _branch _order; do
     status=$(awk -F'\t' -v s="$slug" '$1 == s { print $2 }' "$RESULTS" 2>/dev/null)
     [ -n "$status" ] || status="not attempted"
     pr=$(pr_for "$slug")
