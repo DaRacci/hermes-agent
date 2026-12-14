@@ -1,7 +1,7 @@
 ---
 name: sdlc-review
 description: Review Kanban handoffs and route verified outcomes.
-version: 1.2.4
+version: 1.2.5
 author: Jakub Wolniewicz (@frizikk) + Hermes Agent
 license: MIT
 platforms: [linux, macos, windows]
@@ -194,6 +194,7 @@ See `references/handoff-verification.md` for the exact command recipes, the land
 - **Never review your own landed change.** If a card routes you code to write or fix, refuse the implementation and name the correct authoring profile. When a change has already landed and the only verdict on it is yours, declare the conflict on the card and hand the landed SHA to another profile; do not record approval yourself. The reviewer toolset has no `kanban_create` and the CLI is fenced for worker descendants, so the handoff vehicle is `kanban_request_review(reviewer="<profile>", summary=..., metadata=...)` on the same card: it moves the card to `review` and reassigns it, which is what dispatches the independent reviewer. Record the commit range, unverified claims, and a process note as a comment first; the reviewer's own run then ends `review_requested`, not `completed`.
 - **Live deployed working tree: one worker, pinned review.** When the repo is a live cron working tree, a card that commits from it must be the only open card naming it: starting HEAD in a comment, `HEAD == origin/main` (ff-only) immediately before staging, and any second open card on the tree is a blocker. A review pins the SHA out of it (`git archive <sha> | tar -x` into the reviewer's workspace) and runs every check there — a shared working copy can move under the reviewer, and two cards committing from it can silently revert each other.
 - **A phrase-list fix is not a class fix.** When a prior round found a misclassification and the follow-up adds exactly those strings to a deny-list, probe the *class* end-to-end, not the named examples: negations and conditionals are unbounded, so "the six phrases from last round now pass" is not evidence the gate holds. Demand a fail-closed default (closed positive token set, unknown text -> no verdict) rather than the next blacklist entry.
+- **Check the PR's live state before reviewing a staged rework.** A `pr-implement` card can outlive its PR: the forge can approve and merge the old head while the rework commit is still being staged. Re-read `thread-state.py ... --json` (`state`, `merged`, `head_sha`, `base_sha`) and fetch `master` before choosing a verdict. A staged commit whose target branch belongs to a merged PR cannot land, and completing the card publishes it to that dead branch and marks the staging ledger `published` — which is a false record, not an approval. Block with the merge sha, the verified patch, and where the drift now lives.
 - **Rubber-stamping:** A passing handoff summary is not independent evidence.
 - **Reviewer implementation:** Editing the deliverable hides ownership and weakens the re-review boundary.
 - **Vague findings:** “Needs work” does not give the implementer a reproducible correction target.
