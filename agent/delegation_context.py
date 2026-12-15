@@ -109,6 +109,21 @@ def is_delegated_child_process_context() -> bool:
     return bool(_DELEGATED_CHILD_CONTEXT.get()) or bool(os.environ.get(DELEGATED_CHILD_ENV_MARKER))
 
 
+def kanban_fan_out_forbidden() -> bool:
+    """True wherever the fan-out surface must be refused and never advertised.
+
+    That surface is ``kanban_list`` / ``kanban_create`` / ``kanban_link`` /
+    ``kanban_unblock``. It is off limits to the dispatcher-owned worker, to a
+    delegate_task child, and to any in-process run that merely inherited the worker's
+    ``HERMES_KANBAN_TASK`` (a cron job fired from a worker). Both the handler gate and
+    the prompt fences call this, so the prompt cannot offer a playbook for a tool the
+    handler refuses.
+    """
+    if is_delegated_child_process_context():
+        return True
+    return bool((os.environ.get("HERMES_KANBAN_TASK") or "").strip())
+
+
 def _fenced_kanban_root() -> str:
     """The board root this process's Kanban lineage lives under (``kanban_home()``); ``"1"`` when it
     cannot be resolved, which readers treat as "fence every board" (the pre-path marker)."""
