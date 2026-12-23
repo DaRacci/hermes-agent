@@ -34,6 +34,12 @@ CORE_RUNTIME_KEYS: dict[str, str] = {
     # Open dict read by available_personalities(); root ``personalities`` is the schema twin.
     "agent.personalities": "hermes_cli/personality.py available_personalities()",
     "dashboard.sessions": "hermes_cli/web_server_session_relay.py sessions_mode() (legacy|gateway; unset = gateway, legacy on Hermes Cloud)",
+    # Vision budgets: read per call by tools/vision_tools_output_budget.py (defaults live there, so
+    # the aux vision block's shape stays a plain _aux() entry).
+    "auxiliary.vision.deadline": "tools/vision_tools_output_budget.py resolve_deadline() (whole-call wall clock)",
+    "auxiliary.vision.video_deadline": "tools/vision_tools_output_budget.py resolve_deadline('video')",
+    "auxiliary.vision.max_analysis_chars": "tools/vision_tools_output_budget.py cap_analysis()",
+    "auxiliary.vision.max_reasoning_chars": "tools/vision_tools_output_budget.py resolve_max_reasoning_chars()",
 }
 
 
