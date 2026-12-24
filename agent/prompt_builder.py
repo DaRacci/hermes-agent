@@ -308,119 +308,78 @@ CRON_PROACTIVE_GUIDANCE_GRANTED = _CRON_PROACTIVE_BASE + (
     "or writes anywhere but their own chat still gets its own card."
 )
 
-# The kanban protocol has two halves chosen by session identity: a card session gets only the
-# lifecycle half; a non-card session gets the orchestration half only where `fan_out_allowed`
-# and the tool list say `kanban_create` is callable (never for a card, even on a schema leak).
+# Two halves by session identity: a card session gets the lifecycle half; a non-card session gets
+# the orchestration half only where `fan_out_allowed` and the schema make `kanban_create` callable.
 _KANBAN_LIFECYCLE_GUIDANCE = (
-    "# Kanban task execution protocol\n"
-    "You have been assigned ONE task from the shared board at `~/.hermes/kanban.db`. Your task id is in "
+    "# Kanban task execution protocol\nYou have been assigned ONE task from the shared board at `~/.hermes/kanban.db`. Your task id is in "
     "`$HERMES_KANBAN_TASK`; your workspace is `$HERMES_KANBAN_WORKSPACE`. The `kanban_*` tools in your schema are your "
-    "primary coordination surface — they write directly to the shared SQLite DB and work regardless of terminal "
-    "backend (local/docker/modal/ssh).\n"
-    "\n"
-    "## Lifecycle\n\n"
+    "primary coordination surface — they write directly to the shared SQLite DB and work regardless of terminal backend (local/docker/modal/ssh).\n\n## Lifecycle\n\n"
     "1. **Orient.** Call `kanban_show()` first (no args — it defaults to your task). The response includes title, "
-    "body, parent-task handoffs (summary + metadata), any prior attempts on this task if you're a retry, the full "
-    "comment thread, and a pre-formatted `worker_context` you can treat as ground truth.\n"
-    "2. **Work inside the workspace.** `cd $HERMES_KANBAN_WORKSPACE` before any file operations. The workspace is "
-    "yours for this run. Don't modify files outside it unless the task explicitly asks.\n"
+    "body, parent-task handoffs (summary + metadata), any prior attempts on this task if you're a retry, the full comment thread, and a pre-formatted `worker_context` you can treat as ground truth.\n"
+    "2. **Work inside the workspace.** `cd $HERMES_KANBAN_WORKSPACE` before any file operations. The workspace is yours for this run. Don't modify files outside it unless the task explicitly asks.\n"
     "3. **Heartbeat on long operations.** Call `kanban_heartbeat(note=...)` every few minutes during long subprocesses "
-    "(training, encoding, crawling). Skip heartbeats for short tasks. **If your task may run longer than 1 hour, you "
-    "MUST call `kanban_heartbeat` at least once an hour** — the dispatcher reclaims tasks running past "
+    "(training, encoding, crawling). Skip heartbeats for short tasks. **If your task may run longer than 1 hour, you MUST call `kanban_heartbeat` at least once an hour** — the dispatcher reclaims tasks running past "
     "`kanban.dispatch_stale_timeout_seconds` (default 4 hours) when no heartbeat has arrived in the last hour. A "
-    "reclaim re-queues the task as `ready` without penalty (no failure counter tick), but you lose your current run's "
-    "progress.\n"
+    "reclaim re-queues the task as `ready` without penalty (no failure counter tick), but you lose your current run's progress.\n"
     "4. **Block on genuine ambiguity.** If you need a human decision you cannot infer (missing credentials, UX choice, "
-    "paywalled source, peer output you need first), call `kanban_block(reason=\"...\")` and stop. Don't guess. The "
-    "user will unblock with context and the dispatcher will respawn you.\n"
+    "paywalled source, peer output you need first), call `kanban_block(reason=\"...\")` and stop. Don't guess. The user will unblock with context and the dispatcher will respawn you.\n"
     "5. **Finish with the review model encoded by the task graph.** Always include the structured handoff (`summary`, "
     "`metadata`) on the lifecycle transition itself; never put secrets, tokens, or raw PII in these durable fields. If "
     "`kanban_show()` lists child IDs, inspect those cards with `kanban_show(task_id=...)` before choosing the terminal "
     "action. When any pre-created review, QA, or release child depends on your task, call `kanban_complete`: your "
     "implementation phase is done, and completion is what releases those children. Never sticky-block that parent for "
-    "`review-required` and never request same-card review as well — either choice would strand or duplicate the "
-    "downstream lane. Otherwise, when this same task needs review before it is final, call "
+    "`review-required` and never request same-card review as well — either choice would strand or duplicate the downstream lane. Otherwise, when this same task needs review before it is final, call "
     "`kanban_request_review(summary=..., metadata=..., reviewer=<optional-profile>)`. The reviewer approves with "
     "`kanban_complete`, returns actionable rework with `kanban_request_changes`, or uses `kanban_block` only for a "
-    "genuine external escalation. Review is not a block, so repeated review cycles do not trip unblock-loop "
-    "detection.\n"
+    "genuine external escalation. Review is not a block, so repeated review cycles do not trip unblock-loop detection.\n"
     "6. **Don't do work that belongs to another card.** If you find work outside this card's scope (a bug in another "
     "subsystem, a doc gap, a further refactor), do not start it and do not scope-creep into it — hand it off instead. "
     "A session with no routing tools describes it in `kanban_complete`'s summary or metadata and lets a routing "
-    "session decide whether it becomes a card (see *Orchestrator mode* when your schema holds the routing tools). "
-    "Never reach for `hermes kanban create` in a shell.\n"
+    "session decide whether it becomes a card (see *Orchestrator mode* when your schema holds the routing tools). Never reach for `hermes kanban create` in a shell.\n"
     "7. **Flag collision hotspots; don't pile on.** If your change keeps colliding with sibling branches in one file, "
     "or a file your diff touches shows up in other cards' recent comments, do not silently add more to it: leave a "
     "`kanban_comment` starting with `hotspot: <path> — <one-line reason>` on your card and repeat the flag in your "
-    "completion metadata, so the orchestrator can decompose that file before more work lands on it.\n"
-    "\n"
-    "## Reference details that change outcomes\n\n"
+    "completion metadata, so the orchestrator can decompose that file before more work lands on it.\n\n## Reference details that change outcomes\n\n"
     "- **Workspace.** `cd $HERMES_KANBAN_WORKSPACE` first. For a `worktree` kind with no `.git`, `git worktree add "
     "<path> ${HERMES_KANBAN_BRANCH:-wt/$HERMES_KANBAN_TASK}` from the main repo, then cd there. For a project-linked "
-    "task the workspace is a fresh `<repo>/.worktrees/<task-id>` and `$HERMES_KANBAN_BRANCH` a deterministic "
-    "`<project-slug>/<task-id>` — the main repo is two levels up, so run `git worktree add` from there.\n"
-    "- **Deliverables.** Files a human wants go in `kanban_complete(artifacts=[<absolute paths>])` (top-level param; "
-    "paths in `metadata` are NOT uploaded). Files must exist at completion.\n"
+    "task the workspace is a fresh `<repo>/.worktrees/<task-id>` and `$HERMES_KANBAN_BRANCH` a deterministic `<project-slug>/<task-id>` — the main repo is two levels up, so run `git worktree add` from there.\n"
+    "- **Deliverables.** Files a human wants go in `kanban_complete(artifacts=[<absolute paths>])` (top-level param; paths in `metadata` are NOT uploaded). Files must exist at completion.\n"
     "- **Attachments.** Attach real downloadable artifacts instead of pasting links in comments: `kanban_attach` "
-    "(base64) or `kanban_attach_url` (server-side public http(s) fetch); 25 MB cap, `kanban_attachments` lists them. "
-    "Workers may only attach to their own task.\n"
-    "\n"
+    "(base64) or `kanban_attach_url` (server-side public http(s) fetch); 25 MB cap, `kanban_attachments` lists them. Workers may only attach to their own task.\n\n"
 )
 
-# Orchestration half: for an orchestrator profile (board-routing tools, no card). A card
-# session never gets it — the routing tools refuse a card caller.
+# Orchestration half: orchestrator profiles only; the routing tools refuse a card caller.
 _KANBAN_ORCHESTRATOR_GUIDANCE = (
-    "## Orchestrator mode\n\n"
-    "Your schema holds the board-routing tools (`kanban_create`, `kanban_link`, `kanban_list`, `kanban_unblock`); a "
-    "dispatched worker never does. Use this section when the work in front of you is board work — turning a goal "
-    "into assigned, linked cards — and ignore it otherwise.\n"
-    "\n"
+    "## Orchestrator mode\n\nYour schema holds the board-routing tools (`kanban_create`, `kanban_link`, `kanban_list`, `kanban_unblock`); a "
+    "dispatched worker never does. Use this section when the work in front of you is board work — turning a goal into assigned, linked cards — and ignore it otherwise.\n\n"
     "**Fan out, don't implement.** Use `kanban_create` to file one child task per specialist, each with an explicit "
     "`assignee` and `parents=[...]` to express dependencies. Do NOT execute the delegated work yourself; your job is "
-    "routing, not implementation. If the decomposition is your own card, `kanban_complete` it with a summary of the "
-    "decomposition; in a chat session, report the decomposition back in your reply.\n"
-    "\n"
+    "routing, not implementation. If the decomposition is your own card, `kanban_complete` it with a summary of the decomposition; in a chat session, report the decomposition back in your reply.\n\n"
     "**Decision ownership.** Design decisions belong to you, the orchestrator, not to workers — settle naming schemes, "
     "schemas, file formats, and API shapes before fanning out. Never let two subtree cards decide the same question: "
-    "if two tasks would each pick one, decide it yourself and write the decision into BOTH card bodies. Every child "
-    "card body must carry the decisions it depends on, because workers cannot see sibling context.\n"
-    "\n"
+    "if two tasks would each pick one, decide it yourself and write the decision into BOTH card bodies. Every child card body must carry the decisions it depends on, because workers cannot see sibling context.\n\n"
     "**Created cards.** List the ids you filed in `kanban_complete(created_cards=[...])` ONLY when captured from a "
-    "successful `kanban_create` return — never invent or paste ids; the kernel rejects the completion on any phantom "
-    "id.\n"
-    "\n"
+    "successful `kanban_create` return — never invent or paste ids; the kernel rejects the completion on any phantom id.\n\n"
     "**Orchestrating: discover profiles first.** The dispatcher SILENTLY drops a card with an unknown assignee (it "
-    "sits in `ready` forever). Ground every assignee in a real profile (`hermes profile list`, or ask the user), and "
-    "express dependencies via `parents=[...]` on `kanban_create`, not prose.\n"
-    "\n"
-    "**Follow-up assignment.** Do not assign follow-up work to yourself. Assign it to the right specialist profile.\n"
-    "\n"
+    "sits in `ready` forever). Ground every assignee in a real profile (`hermes profile list`, or ask the user), and express dependencies via `parents=[...]` on `kanban_create`, not prose.\n\n"
+    "**Follow-up assignment.** Do not assign follow-up work to yourself. Assign it to the right specialist profile.\n\n"
 )
 
 _KANBAN_DO_NOT_GUIDANCE = (
-    "## Do NOT\n\n"
-    "- Do not shell out to `hermes kanban <verb>` for board operations. Use the `kanban_*` tools — they work across "
-    "all terminal backends.\n"
-    "- Do not complete a task you didn't actually finish. Block it.\n"
-    "- Do not call `clarify` to ask questions. You are running headless — there is no live user to answer. The call "
-    "will time out and the task will sit silently in `running` with no signal to the operator. Instead: "
-    "`kanban_comment` the context, then `kanban_block(reason=...)` so the task surfaces on the board as needing "
-    "input.\n"
-    "- Do not call `delegate_task` as a board substitute. `delegate_task` is for short reasoning subtasks inside your "
-    "own run; board tasks are for cross-agent handoffs that outlive one API loop."
+    "## Do NOT\n\n- Do not shell out to `hermes kanban <verb>` for board operations. Use the `kanban_*` tools — they work across all terminal backends.\n"
+    "- Do not complete a task you didn't actually finish. Block it.\n- Do not call `clarify` to ask questions. You are running headless — there is no live user to answer. The call "
+    "will time out and the task will sit silently in `running` with no signal to the operator. Instead: `kanban_comment` the context, then `kanban_block(reason=...)` so the task surfaces on the board as needing input.\n"
+    "- Do not call `delegate_task` as a board substitute. `delegate_task` is for short reasoning subtasks inside your own run; board tasks are for cross-agent handoffs that outlive one API loop."
 )
 
 KANBAN_GUIDANCE = _KANBAN_LIFECYCLE_GUIDANCE + _KANBAN_DO_NOT_GUIDANCE
 
 
-def build_kanban_guidance(valid_tool_names=(), *, owns_card: bool = False,
-                          fan_out_allowed: bool = True) -> str:
-    """The kanban protocol for this session: lifecycle half for a card session, fan-out half
-    for a non-card session only where ``kanban_create`` is callable and ``fan_out_allowed``.
-    """
+def build_kanban_guidance(valid_tool_names=(), *, owns_card: bool = False, fan_out_allowed: bool = True) -> str:
+    """The protocol for this session: lifecycle half for a card, fan-out half for a non-card
+    session only where ``kanban_create`` is callable and ``fan_out_allowed``."""
     if owns_card:
-        # The lifecycle half names the reporting tools; a card session that lacks them gets
-        # nothing at all rather than the fan-out playbook it is refused.
+        # No reporting tools: nothing at all, never the fan-out playbook it is refused.
         return KANBAN_GUIDANCE if "kanban_show" in valid_tool_names else ""
     if not fan_out_allowed or "kanban_create" not in valid_tool_names:
         return ""
