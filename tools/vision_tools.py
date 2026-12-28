@@ -861,16 +861,28 @@ _LENGTH_CUT_NOTE = (
     "with `region`, to get the rest.]")
 
 
-class _VisionReply(NamedTuple):
+class _VisionReply(str):
     """The aux model's text, and whether it is only the model's deliberation.
 
     ``extract_content_or_reasoning`` falls back to the reasoning fields without saying so; that
     fallback is still returned (it can be all the model produced) but it must be labelled, because
     a reasoning dump is not a description of the image.
+
+    A ``str`` subclass so callers and tests written against the original plain-string return (and
+    the sampled-frame fallback's ``Awaitable[str]`` contract) keep working unchanged.
     """
 
-    text: str
+    __slots__ = ("reasoning_only",)
     reasoning_only: bool
+
+    def __new__(cls, text: str, reasoning_only: bool) -> "_VisionReply":
+        reply = super().__new__(cls, text)
+        reply.reasoning_only = reasoning_only
+        return reply
+
+    @property
+    def text(self) -> str:
+        return str(self)
 
 
 def _visible_content(response) -> str:
@@ -936,7 +948,7 @@ async def _call_vision_llm_text(call_kwargs: dict, empty_log: str) -> str:
     meaning there and is dropped.
     """
     reply = await _call_vision_llm(call_kwargs, empty_log)
-    return reply.text
+    return reply.text if isinstance(reply, _VisionReply) else reply
 
 
 async def _run_analysis(
@@ -978,6 +990,8 @@ async def _run_analysis(
             logger.warning("%s analysis abandoned at its %.0fs deadline", kind, bounded.timeout_s)
             return finish(_deadline_result(kind, bounded.timeout_s))
         reply, scale_note = bounded.value
+        if not isinstance(reply, _VisionReply):
+            reply = _VisionReply(reply, False)
         analysis, analysis_length, truncated = _cap_analysis(kind, reply.text)
         logger.info("%s analysis completed (%s characters)", kind.capitalize(), analysis_length)
         if not analysis:  # nothing was described: a failure, never filler text under ``success: true``
