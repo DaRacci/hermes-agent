@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, NamedTuple, Optional
 from urllib.parse import urlparse
 import httpx
+from agent.deadline import run_bounded_async
 from agent.image_replay import retain_tool_image
 from hermes_dir_acl import make_user_dir
 
@@ -57,6 +58,13 @@ from tools.vision_tools_image_prep import (
     _image_exceeds_dimension,
     _normalize_to_supported_image,
     _validate_raster_image_decodable)
+from tools.vision_tools_output_budget import (
+    REASONING_ONLY_MARKER as _REASONING_ONLY_MARKER,
+    cap_analysis as _cap_analysis,
+    deadline_result as _deadline_result,
+    is_timeout_error as _is_timeout_error,
+    resolve_deadline as _resolve_analysis_deadline,
+    resolve_max_reasoning_chars as _resolve_max_reasoning_chars)
 from tools.vision_tools_video_prep import (
     analyze_video_via_hosted_read,
     analyze_video_via_sampled_media,
@@ -853,29 +861,94 @@ _LENGTH_CUT_NOTE = (
     "with `region`, to get the rest.]")
 
 
-async def _call_vision_llm(call_kwargs: dict, empty_log: str, response=None):
+class _VisionReply(str):
+    """The aux model's text, and whether it is only the model's deliberation.
+
+    ``extract_content_or_reasoning`` falls back to the reasoning fields without saying so; that
+    fallback is still returned (it can be all the model produced) but it must be labelled, because
+    a reasoning dump is not a description of the image.
+
+    A ``str`` subclass so callers and tests written against the original plain-string return (and
+    the sampled-frame fallback's ``Awaitable[str]`` contract) keep working unchanged.
+    """
+
+    __slots__ = ("reasoning_only",)
+    reasoning_only: bool
+
+    def __new__(cls, text: str, reasoning_only: bool) -> "_VisionReply":
+        reply = super().__new__(cls, text)
+        reply.reasoning_only = reasoning_only
+        return reply
+
+    @property
+    def text(self) -> str:
+        return str(self)
+
+
+def _visible_content(response) -> str:
+    """The reply's own content with no reasoning fallback: the same extraction applied to a message
+    that has no reasoning fields left to fall back to. Empty when the model only deliberated."""
+    # health: allow PLC0415 -- the aux client is deferred ~50 ms cold by design (see the module header); this helper only runs after _load_auxiliary_client()
+    from agent.auxiliary_client import _coerce_llm_message, _message_field
+    message = _coerce_llm_message(response)
+    if message is None:
+        return ""
+    if isinstance(message, str):
+        return message.strip()
+    return extract_content_or_reasoning({"content": _message_field(message, "content")})
+
+
+def _read_reply(response, max_reasoning_chars: int | None) -> _VisionReply:
+    """One aux vision response → its text and whether that text is a reasoning fallback.
+
+    A whitespace-only reply is no reply: keep upstream's forgiveness so ``_call_vision_llm``
+    retries a blank reasoning summary instead of returning it as the analysis.
+    """
+    text = extract_content_or_reasoning(response, max_reasoning_chars=max_reasoning_chars)
+    if not text or not text.strip():
+        return _VisionReply("", False)
+    return _VisionReply(text, not _visible_content(response))
+
+
+async def _call_vision_llm(call_kwargs: dict, empty_log: str, response=None) -> _VisionReply:
     """Aux vision LLM analysis text, retrying once on empty content (reasoning-only response).
-    ``response``: an already-made first call (the image path handles size-error retries itself)."""
+    ``response``: an already-made first call (the image path handles size-error retries itself).
+    The reasoning fallback is capped and flagged: a stalled reasoning model answers with
+    chain-of-thought, and unmarked that reads to the worker as a description of the image."""
     _load_auxiliary_client()
+    max_reasoning_chars = _resolve_max_reasoning_chars()
     if response is None:
         response = await async_call_llm(**call_kwargs)
-    analysis = extract_content_or_reasoning(response)
-    if not analysis or not analysis.strip():
+    reply = _read_reply(response, max_reasoning_chars)
+    if not reply.text:
         logger.warning(empty_log)
         response = await async_call_llm(**call_kwargs)
-        analysis = extract_content_or_reasoning(response)
+        reply = _read_reply(response, max_reasoning_chars)
     choices = getattr(response, "choices", None) or [None]
     cut = normalize_finish_reason(getattr(choices[0], "finish_reason", None)) == "length"
     if cut:
         logger.warning("Vision LLM stopped at its output limit (finish_reason=length)")
-    if not analysis or not analysis.strip():
+    if not reply.text:
         if cut:  # hidden reasoning can spend the whole budget: name the limit, not an "empty response"
             raise RuntimeError(
                 "the vision model hit its output limit (finish_reason=length) before writing any visible "
                 "text. Ask a narrower question")
-        return ""
+        return reply
     # A reply cut at the output limit reads like a finished one: say so, keep the partial text.
-    return analysis + _LENGTH_CUT_NOTE if cut else analysis
+    if cut:
+        reply = _VisionReply(reply.text + _LENGTH_CUT_NOTE, reply.reasoning_only)
+    return reply
+
+
+async def _call_vision_llm_text(call_kwargs: dict, empty_log: str) -> str:
+    """``_call_vision_llm`` for callers that only want the text.
+
+    The sampled-frame video fallback describes frames and joins the answers, so it takes
+    ``Callable[..., Awaitable[str]]``; the reasoning-only flag this module now carries has no
+    meaning there and is dropped.
+    """
+    reply = await _call_vision_llm(call_kwargs, empty_log)
+    return reply.text if isinstance(reply, _VisionReply) else reply
 
 
 async def _run_analysis(
@@ -883,10 +956,10 @@ async def _run_analysis(
     stage: Callable[[str, dict, list], Awaitable[tuple]]) -> str:
     """Aux-LLM analysis skeleton for image/video: interrupt check → ``stage`` → JSON result.
 
-    ``stage(user_prompt, debug_call_data, temp_paths)`` returns ``(analysis, scale_note)``; temp
-    files it appends to ``temp_paths`` are deleted in ``finally``. Returns JSON
-    ``{"success": bool, "analysis": str}`` (``analysis`` carries the error explanation on failure).
-    """
+    ``stage(user_prompt, debug_call_data, temp_paths)`` returns ``(reply, scale_note)``, where
+    ``reply`` is a :class:`_VisionReply`; temp files it appends to ``temp_paths`` are deleted in
+    ``finally``. Returns JSON ``{"success": bool, "analysis": str}`` (``analysis`` carries the error
+    explanation on failure)."""
     tool_name, rules = _ANALYSIS_KINDS[kind]
     if not isinstance(user_prompt, str):
         user_prompt = str(user_prompt) if user_prompt is not None else ""
@@ -904,31 +977,62 @@ async def _run_analysis(
             return tool_error("Interrupted", success=False)
         logger.info("Analyzing %s: %s", kind, source[:60])
         logger.info("User prompt: %s", user_prompt[:100])
-        analysis, scale_note = await stage(user_prompt, debug_call_data, temp_paths)
-        analysis_length = len(analysis) if analysis else 0
+        # Nothing between this tool and the provider bounds the call: the aux client retries
+        # internally and its per-attempt timeout is not a total. Without this deadline a stalled
+        # route is killed by the 420s concurrent-batch guard and the worker only sees an opaque
+        # "timed out after 420.0s"; with it the call ends on its own budget with a typed error.
+        bounded = await run_bounded_async(
+            stage(user_prompt, debug_call_data, temp_paths),
+            _resolve_analysis_deadline(kind),
+            label=f"vision_{kind}_analysis")
+        if bounded.timed_out:
+            debug_call_data["error"] = f"{kind} analysis exceeded its {bounded.timeout_s:.0f}s deadline"
+            logger.warning("%s analysis abandoned at its %.0fs deadline", kind, bounded.timeout_s)
+            return finish(_deadline_result(kind, bounded.timeout_s))
+        reply, scale_note = bounded.value
+        if not isinstance(reply, _VisionReply):
+            reply = _VisionReply(reply, False)
+        analysis, analysis_length, truncated = _cap_analysis(kind, reply.text)
         logger.info("%s analysis completed (%s characters)", kind.capitalize(), analysis_length)
         if not analysis:  # nothing was described: a failure, never filler text under ``success: true``
             raise RuntimeError("the vision model returned an empty response")
         result = {"success": True, "analysis": f"[{scale_note}] {analysis}" if scale_note else analysis}
+        if reply.reasoning_only:
+            # The model never emitted an answer, so say so inline: a worker must not read the
+            # deliberation as a description of the image.
+            result["analysis"] = f"{_REASONING_ONLY_MARKER} {result['analysis']}"
+            result["reasoning_only"] = True
         if scale_note:
             result["scale_note"] = scale_note
+        if truncated:
+            result["truncated"] = True
+            result["analysis_chars"] = analysis_length
         debug_call_data.update(success=True, analysis_length=analysis_length)
         return finish(result)
     except Exception as e:
         error_msg = f"Error analyzing {kind}: {e!s}"
         logger.error("%s", error_msg, exc_info=True)
         err_str = str(e).lower()
-        template = next(
-            (tpl for hints, tpl in rules if any(hint in err_str for hint in hints)),
-            f"There was a problem with the request and the {kind} could not be analyzed. Error: {{e}}")
-        analysis = template.format(e=e, model=model)
+        result: dict = {"success": False, "error": error_msg}
+        if _is_timeout_error(e):
+            result["error_type"] = "vision_timeout"
+            result["retryable"] = True
+            analysis = (
+                f"The vision model timed out during {kind} analysis ({e}). Retry once with a "
+                f"narrower question or a `region` crop; if it times out again, stop calling vision "
+                f"and report the blocker.")
+        else:
+            template = next(
+                (tpl for hints, tpl in rules if any(hint in err_str for hint in hints)),
+                f"There was a problem with the request and the {kind} could not be analyzed. Error: {{e}}")
+            analysis = template.format(e=e, model=model)
+        result["analysis"] = analysis
         debug_call_data["error"] = error_msg
-        failure = {"success": False, "error": error_msg, "analysis": analysis}
         # A provider failure after a successful read does not invalidate the image path.
         if (isinstance(e, _ImageSourceError) and os.path.isabs(source)
                 and not to_agent_visible_cache_path(source, host_spill=True)):
-            failure["source_unavailable"] = True
-        return finish(failure)
+            result["source_unavailable"] = True
+        return finish(result)
     finally:
         for path in temp_paths:
             if path and path.exists():
@@ -974,9 +1078,9 @@ async def vision_analyze_tool(
             image_data_url = await _resize_prepared(prepared, _scale_info)
             messages[0]["content"][1]["image_url"]["url"] = image_data_url
             response = await async_call_llm(**call_kwargs)
-        analysis = await _call_vision_llm(
+        reply = await _call_vision_llm(
             call_kwargs, "Vision LLM returned empty content, retrying once", response)
-        return analysis, _build_scale_note(_scale_info or None, prepared.crop_offset or None)
+        return reply, _build_scale_note(_scale_info or None, prepared.crop_offset or None)
     return await _run_analysis("image", image_url, user_prompt, model, stage)
 
 
@@ -1206,14 +1310,14 @@ async def video_analyze_tool(
         messages = _media_messages(prompt, "video_url", video_data_url)
         call_kwargs = _aux_call_kwargs(messages, model, 180.0, min_timeout=180.0)
         try:
-            analysis = await _call_vision_llm(call_kwargs, "Empty video response, retrying once")
+            reply = await _call_vision_llm(call_kwargs, "Empty video response, retrying once")
         except Exception as exc:
             if not is_codex_video_unsupported_error(exc):
                 raise
             return await analyze_video_via_sampled_media(
-                temp_video_path, prompt, model, _call_vision_llm, _aux_call_kwargs,
+                temp_video_path, prompt, model, _call_vision_llm_text, _aux_call_kwargs,
             )
-        return analysis, None
+        return reply, None
     return await _run_analysis("video", video_url, user_prompt, model, stage)
 
 
